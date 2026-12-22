@@ -17,6 +17,7 @@ import {
   DocumentsSection,
   EffectsSection,
   EntryPointsSection,
+  KeyFindings,
 } from "./FactsSections";
 import { ANALYSIS_LABEL, DESCRIPTION_LABEL, KIND_LABEL, packagePath, servicePath } from "./labels";
 import { Provenance } from "./Provenance";
@@ -114,6 +115,7 @@ function ServiceDetails({
         description={detail.description}
         descriptionsIncluded={manifest.disclosure.descriptions !== "none"}
       />
+      <KeyFindings findings={detail.adapter?.jdbc?.keyFindings ?? []} />
       <Suspense
         fallback={
           <p className="section muted" role="status">

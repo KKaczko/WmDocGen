@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -1059,8 +1060,10 @@ class SqlBind(BaseModel):
 
     position: int
     # The column it is compared with or assigned to, when the SQL shows `column op ?`,
-    # `column IN (?)`, `SET column = ?` or an INSERT column list; None otherwise.
+    # `column IN (?)`, `SET column = ?` or an INSERT column list; None otherwise. As written:
+    # `table` is what its alias names, when only one table of the statement has that alias.
     column: str | None = None
+    table: str | None = None
     operator: str | None = None
     role: str = "value"  # value, row offset or row limit
 
@@ -1072,9 +1075,11 @@ class SqlPlaceholder(BaseModel):
 
     name: str
     occurrences: int
-    # Where it stands: value list (`IN (${x})`), comparison, object name, ordering, other.
+    # Where it stands: value list (`IN (${x})`), comparison, inserted value, ordering, object,
+    # schema or procedure name, part of a name, inside a text literal or a comment, other.
     contexts: list[str] = Field(default_factory=list)
     column: str | None = None
+    table: str | None = None  # as for SqlBind
 
 
 class SqlAnalysis(BaseModel):
@@ -1088,13 +1093,17 @@ class SqlAnalysis(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     status: str
-    statement: str | None = None  # SELECT, INSERT, UPDATE, DELETE, MERGE, CALL, OTHER
+    # SELECT, INSERT, UPDATE, DELETE, MERGE, CALL, BLOCK (a PL/SQL block that does more than
+    # call one procedure, or statements of several types) or OTHER.
+    statement: str | None = None
     objects: list[SqlObject] = Field(default_factory=list)
     procedure: str | None = None
     ctes: list[str] = Field(default_factory=list)
     joins: int = 0
     subqueries: int = 0
-    where: bool = False
+    where: bool = False  # of the main statement
+    nested_where: bool = False  # in a subquery or a WITH definition
+    single_row: bool = False  # one row by its form: an aggregate without GROUP BY, or DUAL
     group_by: bool = False
     order_by: str | None = None  # top level, subquery only, or None
     pagination: list[str] = Field(default_factory=list)  # OFFSET ROWS, FETCH FIRST, ROWNUM ...
@@ -1498,7 +1507,13 @@ def source_for(path: Path, scan_root: Path, artifact_type: str | None = None) ->
     return SourceReference(path=stable_relative_path(path, scan_root), artifact_type=artifact_type)
 
 
+@lru_cache(maxsize=4096)
 def stable_relative_path(path: Path, root: Path) -> str:
+    """`path` below `root`, after resolving links (slow on Windows, hence the cache).
+
+    One file is named by many facts in a row. `scan_path`, where every analysis starts, clears
+    the cache, so a link or working directory changed since then is never read from it.
+    """
     resolved_path = path.resolve()
     resolved_root = root.resolve()
     try:

@@ -20,6 +20,7 @@ dev = [
     "mypy>=1.10.1",
     "pytest>=8.2.2",
     "ruff>=0.5.5",
+    "sqlglot>=25",
 ]
 
 [build-system]

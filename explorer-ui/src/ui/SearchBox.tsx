@@ -4,9 +4,14 @@ import { useNavigate } from "react-router";
 
 import { useExplorer } from "../data/explorer-context";
 import type { SearchHit } from "../domain/search";
-import { KIND_LABEL, packagePath, servicePath } from "./labels";
+import { KIND_LABEL, packagePath, servicePath, tablePath } from "./labels";
 
-/** Global search: an ARIA combobox over services and packages. `/` focuses it. */
+function tableMeta(uses: Extract<SearchHit, { type: "table" }>["item"]["uses"]): string {
+  const writers = uses.filter((use) => use.access === "write" || use.access === "read-write");
+  return `Table · written by ${String(writers.length)} of ${String(uses.length)} adapter services`;
+}
+
+/** Global search: an ARIA combobox over services, packages and tables. `/` focuses it. */
 export function SearchBox() {
   const { searcher, servicesByName } = useExplorer();
   const navigate = useNavigate();
@@ -39,7 +44,7 @@ export function SearchBox() {
       const duplicates = (servicesByName.get(hit.item.name) ?? []).length > 1;
       void navigate(servicePath(hit.item.name, duplicates ? hit.item.package : undefined));
     } else {
-      void navigate(packagePath(hit.item.name));
+      void navigate((hit.type === "table" ? tablePath : packagePath)(hit.item.name));
     }
   }
 
@@ -68,7 +73,7 @@ export function SearchBox() {
   return (
     <div className="search">
       <label htmlFor={`${listId}-input`} className="visually-hidden">
-        Search services and packages
+        Search services, packages and tables
       </label>
       <input
         ref={inputRef}
@@ -80,7 +85,7 @@ export function SearchBox() {
         aria-controls={listId}
         aria-autocomplete="list"
         aria-activedescendant={expanded && hits.length > 0 ? optionId(active) : undefined}
-        placeholder="Search services and packages  ( / )"
+        placeholder="Search services, packages and tables  ( / )"
         autoComplete="off"
         spellCheck={false}
         value={text}
@@ -101,11 +106,11 @@ export function SearchBox() {
         hidden={!expanded}
       >
         {expanded && hits.length === 0 ? (
-          <div className="search-empty">No service or package matches.</div>
+          <div className="search-empty">No service, package or table matches.</div>
         ) : null}
         {hits.map((hit, index) => (
           <div
-            key={`${hit.type}-${hit.item.id}`}
+            key={`${hit.type}-${hit.type === "table" ? hit.item.name : hit.item.id}`}
             id={optionId(index)}
             role="option"
             tabIndex={-1}
@@ -130,7 +135,11 @@ export function SearchBox() {
             ) : (
               <>
                 <span className="search-name">{hit.item.name}</span>
-                <span className="search-meta">Package · {hit.item.services} services</span>
+                <span className="search-meta">
+                  {hit.type === "table"
+                    ? tableMeta(hit.item.uses)
+                    : `Package · ${String(hit.item.services)} services`}
+                </span>
               </>
             )}
           </div>

@@ -133,6 +133,26 @@ written.
 The first two rows are the only ones a hypothesis may lift (next section); every other row
 always stands.
 
+### How many result columns are confirmed
+
+The limit that matters in practice is the reference index, not the array count: every object
+of the value takes an index, so a service refers to an object past index 127 long before it has
+128 fields.
+Counted on the two small samples with only result columns added (values written by
+`encode_idata`, so this shows where the confirmed rules end, not what IS writes after them):
+
+| | CustomSQL sample | DynamicSQL sample |
+| --- | --- | --- |
+| Objects with one result column | 107 | 99 |
+| Objects per further column | 7 | 6 |
+| Read by the confirmed rules alone | 1 to 6 columns | 1 to 8 columns |
+| Read by hypothesis, marked unconfirmed | from 7 columns | from 9 columns |
+| An index no longer fits in one byte | from 25 columns | from 30 columns |
+
+Longer names do not count, but more input fields, variables or names that differ do, so a real
+service may reach the limit with fewer columns. Past one byte nothing is known: the value is
+then either read by another hypothesis or stays `partial`.
+
 ## Hypotheses (owner decision, M15 extension; not confirmed)
 
 The owner accepted, on 2026-11-25, that values the confirmed rules cannot read are read by
@@ -222,8 +242,10 @@ To lift the limits above, export these from IS 10.15 the same way (node.ndf plus
 
 1. (Done 2026-11-26: SQL of 127, 128, 255 and 256 characters, `jdbcadapter3/`.) Optional: one
    longer than 65,536 characters (three of the four length bytes in use).
-2. A service with 130 or more input or output fields, or a long column list (counts and
-   reference indexes past 127, and whether arrays and references have a long tag like `0x84`).
+2. **Most useful now:** two services that differ only in size, a SELECT with about 10 and one
+   with about 30 result columns. They show how a reference index past 127 and past 255 is
+   written (see "How many result columns are confirmed"); 130 fields are not needed for that.
+   How an array of 128 or more items is written stays open; services that wide are rare.
 3. A service whose top-level fields after `templateProperties` repeat an earlier value, for
    example an input record name equal to an output field name (end-marker numbering).
 4. One sample of each other template: SelectSQL, InsertSQL, UpdateSQL, DeleteSQL,

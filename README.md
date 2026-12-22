@@ -35,6 +35,36 @@ uv run wm-doc --help
 Graphviz (`dot`) is optional and only needed for `--render-graphs`. An Ollama server is needed
 only for `describe` and `overview`.
 
+## Short commands with `make`
+
+The `Makefile` wraps the commands of this page, with your paths, model and options read from a
+`.env` file, so they need not be typed each time. On Windows install GNU Make once and open a
+new terminal:
+
+```powershell
+winget install ezwinports.make
+```
+
+Then create `.env`, fill in at least `PACKAGES` and `MODEL`, and list the commands:
+
+```powershell
+make env
+make
+```
+
+```powershell
+make stats
+make describe PACKAGE=OrdersCore
+make approve SERVICE=orders.api:createOrder
+make explorer
+```
+
+A value on the command line replaces the one in `.env` for that command, and `ARGS` adds any
+other option: `make describe PACKAGE=OrdersCore DETAIL=thorough ARGS="--redo-drafts"`. Every
+command is printed before it runs. `make approve` takes only names typed with it, never the
+`PACKAGE` of `.env`. Git ignores `.env` and `service-docs/`; `.env.example` documents every
+setting.
+
 ## Documenting a server, step by step
 
 Point the commands at the server's `packages` directory, or a copy of it.
@@ -311,31 +341,42 @@ checked on real IS 10.15 samples) the service page shows, under Adapter Configur
 - the SQL template exactly as configured (subject to the free-text policy; secret-looking SQL
   is withheld), the statement type and the tables and views it reads or writes;
 - each bind parameter (`?`) with its input field, Java and JDBC type and the column it is
-  compared with; each DynamicSQL substitution (`${name}`) with its input and where it stands;
+  compared with, named by its table (`ORDERS.STATUS`, not the alias `o.STATUS`); each
+  DynamicSQL substitution (`${name}`) with its input and where it stands;
+- the values written in the SQL itself (`CHANNEL = 'WEB'`), shown only where the SQL is;
 - result fields, the technical `SQLStatement` output, maximum rows and query timeout;
-- findings marked **fact**, **inferred**, **potential risk** or **unknown at run time**: text
-  substitutions (a potential SQL injection exposure, never a confirmed one), bind-count
-  mismatches, signature inputs the SQL does not use, pagination without ORDER BY, unbounded
-  SELECTs, runtime connection and credential overrides, calls inside a LOOP (possible N+1), and
-  what each direct caller's input map passes into substitutions and `$connectionName`.
+- findings marked **fact**, **inferred**, **potential risk**, **unknown at run time** or **not
+  read by wm-doc** (a limit of the tool, not of the service): text substitutions (a potential
+  SQL injection exposure, never a confirmed one), bind-count mismatches, signature inputs the
+  SQL does not use, pagination without ORDER BY, unbounded SELECTs, an e-mail address or a
+  PESEL number written in the SQL, runtime connection and credential overrides, calls inside a
+  LOOP (possible N+1), and what each direct caller's input map passes into substitutions and
+  `$connectionName`. The most important ones also stand at the top of the page, under
+  "Worth Checking".
+
+The SQL reader is not a full SQL parser. It says what it could not follow, and then marks the
+reading `partial` instead of guessing.
 
 Callers list the adapter's tables under "Data and systems touched" with the call chain, and
 the direct adapter calls under "JDBC adapter calls". `artifacts.md` lists every JDBC adapter
 service with its tables and decoding status, and the tables written by more than one adapter
-service. Other templates (Select, Insert, ...) keep the operation, connection and configured
-tables. SQL templates of any length are read as Integration Server writes them (up to 255
+service, configured `Insert`, `Update`, `Delete` and batch templates included. `wm-doc stats`
+counts the adapter services per template and how many were decoded. Other templates (Select,
+Insert, ...) keep the operation, connection and configured tables. SQL templates of any length are read as Integration Server writes them (up to 255
 characters with a one-byte length, longer ones with the long string tag `0x84`; confirmed on
-IS exports). Array counts and reference indexes of 128 or more (for example 130 input fields)
-are read by hypothesis, accepted only when the readings of the bytes agree, and marked
+IS exports). Array counts and reference indexes of 128 or more (a service with more than about
+6 result columns can reach such an index) are read by hypothesis, accepted only when the readings of the bytes agree, and marked
 `ADAPTER_LONG_ENCODING_UNCONFIRMED` with an "Unconfirmed reading" note so you can check them
 against IS (`scripts/decode_adapter.py`, `docs/idata-binary-format.md`). A value the
 decoder still cannot read keeps the identity fields and gets the finding
 `ADAPTER_CONFIGURATION_PARTIALLY_DECODED`. `describe` gives the model the SQL, fitted to
 `--num-ctx`, so it can explain the business rules it implements (the tool writes the steps);
 the prompts of direct callers show the statement, which of their fields feeds each bind
-parameter and substitution, and the SQL; package overviews list one statement line per
+parameter and substitution, and the SQL (once per adapter, shortened before the mappings of
+the caller are); package overviews list one statement line per
 adapter. The Explorer shows the SQL as plain text with its parameters and findings
-(`explorer build --sql exclude` leaves the SQL text out).
+(`explorer build --sql exclude` leaves the SQL text and the values written in it out), and
+finds tables: search for `ORDERS` to see which adapter services write it and which read it.
 
 ## Output reference
 
@@ -355,7 +396,8 @@ modes, the facts hash of FLOW services with withheld case labels, EXIT labels or
 messages; in `include` mode, only that of services whose EXIT label or failure message looks
 secret-like (now withheld). Their approved descriptions then show "approved, facts changed".
 
-**Secret guard `secret-guard.v2`.** The guard now also knows `pwd`, `passwd`, `apikey`,
+**Secret guard `secret-guard.v3`.** The guard now also knows the Polish `haslo` / `hasło` in
+its forms and SQL `IDENTIFIED BY <password>`. Since v2 it knows `pwd`, `passwd`, `apikey`,
 `accesskey`, `authorization` and `bearer` in any spelling, and checks literal values by their
 shape. What changes once after the upgrade: literals and free text that now look secret-like
 are withheld (also in `include` mode), the analysis cache is rebuilt, and the facts hash of

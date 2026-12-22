@@ -3,7 +3,8 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import type { JdbcInfo } from "../contract";
-import { JdbcDetails } from "./FactsSections";
+import { JdbcDetails, KeyFindings } from "./FactsSections";
+import { Provenance } from "./Provenance";
 
 function jdbc(overrides: Partial<JdbcInfo> = {}): JdbcInfo {
   return {
@@ -15,9 +16,10 @@ function jdbc(overrides: Partial<JdbcInfo> = {}): JdbcInfo {
     sqlLength: 42,
     statement: "SELECT",
     readStatus: "analysed",
-    tables: [{ name: "t", schemaName: null, access: "read", clauses: ["FROM"] }],
+    tables: [{ name: "t", schemaName: null, access: "read", clauses: ["FROM"], entry: "T" }],
     procedure: null,
     shape: ["WHERE: yes", "ORDER BY: none", "pagination: none"],
+    conditions: ["t.CHANNEL = 'WEB'"],
     binds: [
       {
         position: 1,
@@ -42,6 +44,7 @@ function jdbc(overrides: Partial<JdbcInfo> = {}): JdbcInfo {
     statementOutput: "SQLStatement",
     maxRows: "0",
     queryTimeout: "-1",
+    keyFindings: [],
     findings: [
       {
         kind: "risk",
@@ -83,6 +86,42 @@ describe("JdbcDetails", () => {
     expect(html(jdbc({ sql: null, sqlState: "excluded" }))).toContain("--sql exclude");
     expect(html(jdbc({ sql: null, sqlState: "withheld" }))).toContain("withheld");
     expect(html(jdbc({ supported: false }))).toContain("only DynamicSQL and CustomSQL");
+  });
+
+  it("shows the findings before the SQL and links each known table", () => {
+    const out = html(jdbc());
+    expect(out.indexOf("Findings")).toBeLessThan(out.indexOf("SQL template"));
+    expect(out).toContain('href="/t/T"');
+    expect(out).toContain("t.CHANNEL = &#x27;WEB&#x27;");
+    const unnamed = jdbc({
+      tables: [{ name: "T", schemaName: "${S}", access: "read", clauses: [], entry: null }],
+    });
+    expect(html(unnamed)).not.toContain('href="/t/');
+  });
+
+  it("shows how much of the SQL was read, and the reader's notes", () => {
+    expect(html(jdbc())).toContain("read completely");
+    const out = html(jdbc({ readStatus: "partial", notes: ["a TABLE(...) expression"] }));
+    expect(out).toContain("read in part");
+    expect(out).toContain("a TABLE(...) expression");
+  });
+
+  it("does not call a decoded adapter service unanalysed", () => {
+    const text = (status: Parameters<typeof Provenance>[0]["analysis"]) =>
+      renderToStaticMarkup(<Provenance analysis={status} />);
+    expect(text("configuration")).toContain("decoded configuration");
+    expect(text("configuration-part")).toContain("read in part");
+    expect(text("configuration") + text("configuration-part")).not.toContain("Not analysed");
+  });
+
+  it("names a limit of the tool as one", () => {
+    const out = renderToStaticMarkup(
+      <MemoryRouter>
+        <KeyFindings findings={[{ kind: "not-read", code: "x", text: [], basis: "sql" }]} />
+      </MemoryRouter>,
+    );
+    expect(out).toContain("Not read by wm-doc:");
+    expect(renderToStaticMarkup(<KeyFindings findings={[]} />)).toBe("");
   });
 
   it("marks an unconfirmed reading", () => {

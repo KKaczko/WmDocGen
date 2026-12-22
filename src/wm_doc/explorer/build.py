@@ -14,6 +14,7 @@ from typing import Literal
 
 from wm_doc import __version__
 from wm_doc.adapters import SERVICE_TYPE as ADAPTER_SERVICE_TYPE
+from wm_doc.adapters import statement_label
 from wm_doc.builtins import builtin_effect
 from wm_doc.call_targets import (
     JAVA_TARGET_FINDING_CODES,
@@ -66,6 +67,7 @@ from wm_doc.explorer.contract import (
     SearchIndex,
     SearchPackage,
     SearchService,
+    SearchTable,
     SectionKey,
     Segment,
     ServerOverview,
@@ -79,6 +81,8 @@ from wm_doc.explorer.contract import (
     SourceRef,
     SqlShown,
     SqlTextState,
+    TableAccess,
+    TableUse,
     TextSegment,
     dump_json,
 )
@@ -106,11 +110,22 @@ from wm_doc.ir import (
     ServiceType,
     SignatureOrigin,
     SourceReference,
-    SqlAnalysis,
     TextDisclosure,
 )
 from wm_doc.ir import SignatureField as IrSignatureField
-from wm_doc.jdbc_facts import adapter_findings, adapter_uses, use_findings
+from wm_doc.jdbc_facts import JdbcFinding as JdbcFact
+from wm_doc.jdbc_facts import (
+    adapter_findings,
+    adapter_uses,
+    bind_links,
+    key_findings,
+    shown_conditions,
+    statement_shape,
+    substitution_links,
+    table_key,
+    table_uses,
+    use_findings,
+)
 from wm_doc.overviews import PackageSummary, summarize_packages
 from wm_doc.service_docs import DETAIL_KEY, SERVER_OVERVIEW, DocState, ServiceDoc
 
@@ -204,6 +219,27 @@ def service_kind(service: FlowService) -> ServiceKind:
     return "opaque"
 
 
+def analysis_level(service: FlowService) -> AnalysisLevel:
+    """How much of a service is known; an adapter service has a configuration, not steps."""
+    details = service.adapter
+    if service.analysis_status is ServiceAnalysisStatus.OPAQUE and details is not None:
+        read = details.jdbc is not None and details.jdbc.supported
+        return "configuration" if read else "configuration-part"
+    return _ANALYSIS[service.analysis_status]
+
+
+def _search_tables(services: Iterable[FlowService], guard: TextGuard) -> list[SearchTable]:
+    """Every table with the adapter services that use it directly, for "who writes ORDERS?"."""
+    tables: dict[str, list[TableUse]] = defaultdict(list)
+    for service in services:
+        if service.adapter is None:
+            continue
+        identifier = service_id(service.identity.package, service.identity.full_name)
+        for table, access in table_uses(service.adapter).items():
+            tables[table].append(TableUse(service_id=identifier, access=_TABLE_ACCESS[access]))
+    return [SearchTable(name=guard.name(name), uses=tables[name]) for name in sorted(tables)]
+
+
 def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBundle:
     analysis = inputs.analysis
     guard = TextGuard()
@@ -263,7 +299,7 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
                 name=guard.name(name),
                 package=guard.name(service.identity.package),
                 kind=service_kind(service),
-                analysis=_ANALYSIS[service.analysis_status],
+                analysis=analysis_level(service),
                 description=state,
                 purpose=purpose,
             )
@@ -310,7 +346,7 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
             ),
             kind=service_kind(service),
             analysis=AnalysisInfo(
-                status=_ANALYSIS[service.analysis_status],
+                status=analysis_level(service),
                 disabled_steps=service.disabled_steps,
                 findings=[_finding(item, guard) for item in _sorted_findings(service.findings)][
                     :MAX_FINDINGS
@@ -451,7 +487,11 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
     )
     return ExplorerBundle(
         manifest=manifest,
-        search=SearchIndex(services=search_services, packages=search_packages),
+        search=SearchIndex(
+            services=search_services,
+            packages=search_packages,
+            tables=_search_tables(ordered, guard),
+        ),
         services=details,
         graph=graph.data(),
         packages=package_details,
@@ -595,36 +635,42 @@ def _jdbc(
             else:
                 sql_state, sql_text = "included", shown
     analysis = config.sql_analysis
-    binds = analysis.binds if analysis is not None else []
-    placeholders = {item.name: item for item in analysis.placeholders} if analysis else {}
-    uses, _ = adapter_uses(service, callers, call_inputs)
+    uses, _ = adapter_uses(service, callers, _call_inputs_without_literals)
     findings = adapter_findings(service) + use_findings(uses)
-    bind_rows = []
-    for item in config.inputs:
-        bind = binds[item.position - 1] if item.position <= len(binds) else None
-        bind_rows.append(
-            JdbcBind(
-                position=item.position,
-                field=clean(item.field),
-                java_type=clean(item.field_type),
-                jdbc_type=clean(item.jdbc_type),
-                column=clean(bind.column) if bind is not None else None,
-                operator=clean(bind.operator) if bind is not None else None,
-                role=bind.role if bind is not None else "value",
-            )
+    binds = [
+        JdbcBind(
+            position=link.position,
+            field=clean(link.field),
+            java_type=clean(link.field_type),
+            jdbc_type=clean(link.jdbc_type),
+            column=clean(link.column),
+            operator=clean(link.operator),
+            role=link.role,
         )
-    substitutions = []
-    for variable in config.variables:
-        found = placeholders.get(variable.name)
-        substitutions.append(
-            JdbcSubstitution(
-                name=guard.name(variable.name),
-                field=clean(variable.field),
-                java_type=clean(variable.field_type),
-                contexts=list(found.contexts) if found is not None else ["not in the SQL"],
-                column=clean(found.column) if found is not None else None,
-            )
+        for link in bind_links(config)
+    ]
+    substitutions = [
+        JdbcSubstitution(
+            name=guard.name(link.name),
+            field=clean(link.field),
+            java_type=clean(link.field_type),
+            contexts=list(link.contexts) or ["not in the SQL"],
+            column=clean(link.column),
         )
+        for link in substitution_links(config)
+    ]
+
+    def shown_findings(items: Iterable[JdbcFact]) -> list[JdbcFinding]:
+        return [
+            JdbcFinding(
+                kind=_FINDING_KINDS[item.kind],
+                code=item.code,
+                text=guard.segments(item.text, refs, prose=False, limit=800),
+                basis=item.basis,
+            )
+            for item in items
+        ][:MAX_LIST_ITEMS]
+
     return JdbcInfo(
         template_kind=guard.name(config.template_kind),
         supported=True,
@@ -632,7 +678,7 @@ def _jdbc(
         sql=sql_text,
         sql_state=sql_state,
         sql_length=sql.length if sql is not None else None,
-        statement=clean(analysis.statement) if analysis is not None else None,
+        statement=statement_label(analysis.statement) if analysis is not None else None,
         read_status=analysis.status if analysis is not None else None,
         tables=[
             JdbcTable(
@@ -640,12 +686,18 @@ def _jdbc(
                 schema_name=clean(item.schema_name),
                 access=_ACCESS[item.access],
                 clauses=[guard.name(clause) for clause in item.clauses],
+                entry=clean(table_key(item.name, item.schema_name)),
             )
             for item in (analysis.objects if analysis is not None else [])
         ][:MAX_LIST_ITEMS],
         procedure=clean(analysis.procedure) if analysis is not None else None,
-        shape=_sql_shape(analysis) if analysis is not None else [],
-        binds=bind_rows[:MAX_LIST_ITEMS],
+        shape=[guard.name(item) for item in statement_shape(analysis)] if analysis else [],
+        conditions=[
+            text
+            for item in (shown_conditions(config) if sql_text is not None else [])
+            if (text := guard.free_text(item, 400))
+        ],
+        binds=binds[:MAX_LIST_ITEMS],
         substitutions=substitutions[:MAX_LIST_ITEMS],
         results=[
             JdbcResult(
@@ -660,15 +712,8 @@ def _jdbc(
         statement_output=clean(config.sql_output_field),
         max_rows=config.max_rows,
         query_timeout=config.query_timeout,
-        findings=[
-            JdbcFinding(
-                kind=_FINDING_KINDS[item.kind],
-                code=item.code,
-                text=guard.segments(item.text, refs, prose=False, limit=800),
-                basis=item.basis,
-            )
-            for item in findings
-        ][:MAX_LIST_ITEMS],
+        key_findings=shown_findings(key_findings(findings)),
+        findings=shown_findings(findings),
         notes=[
             note
             for item in (analysis.notes if analysis is not None else [])
@@ -677,6 +722,12 @@ def _jdbc(
     )
 
 
+_TABLE_ACCESS: dict[str, TableAccess] = {
+    "read": "read",
+    "write": "write",
+    "read-write": "read-write",
+    "unknown": "unknown",
+}
 _ACCESS: dict[str, Literal["read", "write", "read-write"]] = {
     "read": "read",
     "write": "write",
@@ -687,26 +738,18 @@ _FINDING_KINDS: dict[str, JdbcFindingKind] = {
     "inferred": "inferred",
     "risk": "risk",
     "unknown": "unknown",
+    "not-read": "not-read",
 }
 
 
-def _sql_shape(analysis: SqlAnalysis) -> list[str]:
-    shape = [
-        f"WHERE: {'yes' if analysis.where else 'no'}",
-        f"ORDER BY: {analysis.order_by or 'none'}",
-        "pagination: " + (", ".join(analysis.pagination) or "none"),
-    ]
-    if analysis.joins:
-        shape.append(f"joins: {analysis.joins}")
-    if analysis.subqueries:
-        shape.append(f"subqueries: {analysis.subqueries}")
-    if analysis.group_by:
-        shape.append("GROUP BY: yes")
-    if analysis.set_operations:
-        shape.append("set operations: " + ", ".join(analysis.set_operations))
-    if analysis.for_update:
-        shape.append("locks rows: FOR UPDATE")
-    return shape
+def _call_inputs_without_literals(
+    service: FlowService, call_id: str
+) -> dict[str, tuple[str, str]]:
+    """`call_inputs`, with the values MAPSET steps write left out (never exported)."""
+    return {
+        path: (LITERAL_PLACEHOLDER if how == "literal" else display, how)
+        for path, (display, how) in call_inputs(service, call_id).items()
+    }
 
 
 def _adapter_tables(details: AdapterDetails) -> list[str]:
@@ -859,9 +902,7 @@ def _calls(
                 target_id=targets[0][0] if len(targets) == 1 else None,
                 status=status.value,
                 target_kind=service_kind(target_service) if target_service else None,
-                target_analysis=(
-                    _ANALYSIS[target_service.analysis_status] if target_service else None
-                ),
+                target_analysis=analysis_level(target_service) if target_service else None,
                 relation=_RELATION[dependency.dependency_kind],
                 count=dependency.occurrence_count,
                 first_order=min(orders) if orders else None,

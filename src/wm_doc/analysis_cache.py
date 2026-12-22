@@ -24,11 +24,13 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from wm_doc import __version__
+from wm_doc.adapters import ADAPTER_READING_VERSION
 from wm_doc.analysis import analyze_path
 from wm_doc.config import AppConfig
 from wm_doc.idata_binary import IDATA_DECODER_VERSION
 from wm_doc.ir import ANALYSIS_SCHEMA_VERSION, AnalysisResult, AnalyzedPackage
 from wm_doc.secret_guard import SECRET_GUARD_STRATEGY_VERSION
+from wm_doc.sql_analysis import SQL_ANALYSIS_VERSION
 
 CACHE_FORMAT = "analysis-cache.v2"
 CACHE_SUFFIX = ".jsonl.gz"
@@ -69,6 +71,9 @@ def input_fingerprint(
         "secret_guard": SECRET_GUARD_STRATEGY_VERSION,
         # A decoder that reads more must never reuse an analysis that fell back to less.
         "idata_decoder": IDATA_DECODER_VERSION,
+        # What is read from a decoded adapter document and from its SQL is part of the result.
+        "adapter_reading": ADAPTER_READING_VERSION,
+        "sql_analysis": SQL_ANALYSIS_VERSION,
         "config": _config_settings(config),
         "processes_explicit": processes_file_explicit,
     }

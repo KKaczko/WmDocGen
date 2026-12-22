@@ -280,6 +280,16 @@ h1:focus {
   border: 1px dashed currentColor;
 }
 
+.analysis-configuration {
+  color: var(--ok);
+  border-color: currentColor;
+}
+
+.analysis-configuration-part {
+  color: var(--warn);
+  border: 1px dashed currentColor;
+}
+
 .analysis-opaque {
   color: var(--muted);
   border: 1px dotted currentColor;
@@ -332,6 +342,11 @@ h1:focus {
   border-left-color: var(--ok);
 }
 
+.provenance-configuration {
+  border-left-color: var(--ok);
+}
+
+.provenance-configuration-part,
 .provenance-partial {
   border-left-color: var(--warn);
 }
@@ -763,6 +778,16 @@ a.graph-node-name {
   border: 1.5px dashed var(--warn);
 }
 
+.graph-node.analysis-configuration {
+  border-color: var(--ok);
+  background: var(--neutral-soft);
+}
+
+.graph-node.analysis-configuration-part {
+  border: 1.5px dashed var(--warn);
+  background: var(--neutral-soft);
+}
+
 .graph-node.analysis-opaque {
   border: 1.5px dotted var(--muted);
   background: var(--neutral-soft);
@@ -863,6 +888,16 @@ a.graph-node-name {
 
 .swatch.analysis-partial {
   border: 1.5px dashed var(--warn);
+}
+
+.swatch.analysis-configuration {
+  border-color: var(--ok);
+  background: var(--neutral-soft);
+}
+
+.swatch.analysis-configuration-part {
+  border: 1.5px dashed var(--warn);
+  background: var(--neutral-soft);
 }
 
 .swatch.analysis-opaque {

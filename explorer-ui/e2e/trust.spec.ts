@@ -34,7 +34,7 @@ test("a DynamicSQL adapter shows its SQL as text, its parameters and findings", 
     "SELECT o.ID, o.STATUS, o.TOTAL FROM ORDERS o WHERE o.ID = ? AND o.STATUS IN (${STATUSES}) ORDER BY o.ID",
   );
   expect(await sql.evaluate((element) => element.tagName)).toBe("PRE");
-  await expect(adapter.getByRole("row", { name: /orderId/ })).toContainText("= o.ID");
+  await expect(adapter.getByRole("row", { name: /orderId/ })).toContainText("= ORDERS.ID");
   await expect(adapter.getByText("Potential risk:").first()).toBeVisible();
   await expect(adapter.getByText(/Potential SQL injection exposure/)).toBeVisible();
 });
@@ -108,6 +108,7 @@ for (const [label, path] of [
   ["a FLOW service", service("orders.api:createOrder")],
   ["an adapter service", service("orders.db:insertOrder")],
   ["a DynamicSQL adapter service", service("orders.db:selectOrder")],
+  ["a table", "/#/t/ORDERS"],
   ["a hostile description", service("customers.api:updateCustomer")],
 ] as const) {
   test(`no serious accessibility violations on ${label}`, async ({ page }) => {
@@ -128,4 +129,21 @@ test("the page never scrolls sideways at phone width", async ({ page }) => {
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
   expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test("a table answers who writes it and who reads it", async ({ page }) => {
+  await page.goto("/#/");
+  await page.getByRole("combobox").fill("orders");
+  await page.getByRole("option", { name: /ORDERS Table/ }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("ORDERS");
+  const writers = page.getByRole("region", { name: "Written by" });
+  await expect(writers.getByRole("link", { name: "orders.db:insertOrder" })).toBeVisible();
+  const readers = page.getByRole("region", { name: "Read by" });
+  await readers.getByRole("link", { name: "orders.db:selectOrder" }).click();
+  // A decoded service says so, and what to check stands under its description.
+  await expect(page.getByText("Configuration decoded").first()).toBeVisible();
+  await expect(page.getByText("Not analysed", { exact: false })).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Worth checking" }).getByText(/SQL injection exposure/),
+  ).toBeVisible();
 });

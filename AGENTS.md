@@ -14,6 +14,7 @@ M14 (owner approval): conditional FLOW logic and decision lineage; see "Conditio
 M15 (owner approval, 2026-11-25): JDBC DynamicSQL and CustomSQL adapter services decoded from
 the real IS 10.15 samples; see "JDBC adapter services (M15)". M15 extension (owner decision,
 2026-11-25): unconfirmed long-encoding readings, SQL in the Explorer and in callers' prompts.
+Review of the JDBC branch (owner request, 2026-12-22): its corrections are part of M15 below.
 
 ## Pipeline and modules
 
@@ -55,8 +56,9 @@ the real IS 10.15 samples; see "JDBC adapter services (M15)". M15 extension (own
   (entry points, services, own data effects, calls between packages), package pages, and the
   package and server overview files written by `overview`.
 - Analysis cache (`analysis_cache.py`): reuses the last `AnalysisResult` of a packages
-  directory while the tool version, configuration, `processes.yml` and every file's path,
-  size and mtime are unchanged. Per-service call graphs (`render/service_graph.py`) are
+  directory while the tool version, the adapter and SQL reading versions
+  (`ADAPTER_READING_VERSION`, `SQL_ANALYSIS_VERSION`: raise them with every change to what is
+  read), configuration, `processes.yml` and every file's path, size and mtime are unchanged. Per-service call graphs (`render/service_graph.py`) are
   written only when `--render-graphs` asks for images.
 - Providers (`ollama_provider.py`, `openai_compatible_provider.py`, `provider_probe.py`).
 - Rendering (`render/`), `stats.py`, `shapes.py`, `scope_analysis.py` (focused publication).
@@ -165,11 +167,22 @@ the real IS 10.15 samples; see "JDBC adapter services (M15)". M15 extension (own
 - SQL reading (`sql_analysis.py`, no new dependency): tokens first (literals, quoted
   identifiers, comments, `?` and `${name}` are tokens), then statement type, tables with read or
   write access, joins, WHERE/ORDER BY/pagination (Oracle OFFSET/FETCH, ROWNUM), binds with the
-  column they meet, substitutions with where they stand. Never executed; literal values never
-  leave the module; anything not understood is a note and makes the status `partial`. It runs
-  on the raw SQL at analysis time, so a withheld SQL text still yields its identifiers.
+  column they meet, substitutions with where they stand. Never executed; anything not
+  understood is a note and makes the status `partial` (also when no table is recognised after
+  FROM or JOIN): never state a guess as a fact. It runs on the raw SQL at analysis time, so a
+  withheld SQL text still yields its identifiers. Columns are named by their table, not the
+  alias, only when the alias stands for exactly one table once. Literal values are never
+  stored; the one exception that leaves the module is `fixed_conditions` (`CHANNEL = 'WEB'`),
+  read on demand from the kept SQL and shown only where the SQL text itself is shown.
+  `tests/unit/test_sql_against_sqlglot.py` compares the reading with `sqlglot`, which is a
+  development dependency and must never be imported by `src/`.
 - Facts (`jdbc_facts.py`, derived on demand, never stored): every finding is `fact`,
-  `inferred`, `risk` or `unknown`. A DynamicSQL substitution is a potential SQL injection
+  `inferred`, `risk`, `unknown` (at run time) or `not-read` (a limit of the tool, never worded
+  as one of the service). `bind_links` and `substitution_links` are the one place that joins
+  the parallel arrays with the SQL reading; pages, prompts, overviews and the Explorer use
+  them. `key_findings` picks what stands at the top of a page ("Worth Checking"). An e-mail
+  address or valid PESEL number in the SQL is a `personal-data` risk that names the kind,
+  never the value; the SQL is not withheld for it. A DynamicSQL substitution is a potential SQL injection
   exposure, never a confirmed vulnerability. Callers are read from each call's own input map
   (literal, copied from a path, or not set) and the LOOP/REPEAT steps around the call; a call
   inside a LOOP is a potential N+1 risk. `$connectionName` and `overrideCredentials` in the
@@ -181,7 +194,8 @@ the real IS 10.15 samples; see "JDBC adapter services (M15)". M15 extension (own
 - Prompts: decoded services use `JDBC_PROMPT_TEMPLATE` (the model explains the business rules
   in the SQL; the tool writes Main steps and Error handling). M15 extension: the SQL is fitted
   to `--num-ctx` by the detail ladder (`PseudocodeDetail.sql_chars`: whole, 8,000, 2,000
-  characters, then the fallback line cut), never by a fixed cut. Under each call of a decoded
+  characters, then the fallback line cut), never by a fixed cut. SQL is shortened before the
+  caller's own mappings are, and an adapter's SQL stands only under its first call. Under each call of a decoded
   adapter, a FLOW caller's prompt shows the statement, the tables, each bind parameter and
   substitution with the column it meets and the caller field that feeds it (`callee_adapters`,
   `pseudocode.adapter_call_lines`), and the adapter's SQL (`callee_sql_chars`: whole, 2,000,
@@ -195,7 +209,12 @@ the real IS 10.15 samples; see "JDBC adapter services (M15)". M15 extension (own
   kind. The SQL is exported only when the analysis kept it (free-text policy, secret guard
   first) and passes `TextGuard.sql` (the disclosure scan, line breaks kept); otherwise it is
   withheld and counted. `explorer build --sql exclude` (`Disclosure.sql`) leaves the SQL text
-  out and keeps the rest. The app renders it as plain text in a `<pre>` (no HTML).
+  out, with the values written in it, and keeps the rest. The app renders it as plain text in
+  a `<pre>` (no HTML). A decoded adapter service has the analysis level `configuration`, one
+  known only by template, connection and tables `configuration-part`; `opaque` ("not
+  analysed") is for other service types. Values callers set by MAPSET are never exported in
+  findings. `search.json` lists each table with the adapter services that read or write it
+  (`jdbc_facts.table_uses`), shown on `#/t/<TABLE>`.
 
 ## Explorer (owner approval, M13 PoC)
 
@@ -369,8 +388,8 @@ publishing, a backend or database for the explorer.
 - Keep cleanup, provider and Graphviz diagnostics bounded, relative/path-scrubbed, and redacted for
   key names such as `password`, `passwd`, `token`, `access_token`, `api-key`, and bearer values.
 - Do not expose secret values from package files. `secret_guard.py` is the one rule set for
-  this: names (any part containing a secret term, e.g. `pwd`, `apiKey`, `Authorization`, or a
-  short part such as `pw`), free text (secret terms, not short words), diagnostic keys (the
+  this: names (any part containing a secret term, e.g. `pwd`, `apiKey`, `Authorization`,
+  `haslo` / `hasło`, or a short part such as `pw`), SQL `IDENTIFIED BY`, free text (secret terms, not short words), diagnostic keys (the
   key must hold the secret: `tokenValue` yes, `passwordPolicy` no) and value shapes (secret
   `key=value`, Authorization/bearer, Basic credentials, JWT, private keys, URL user info),
   all in linear time. The analysis, the disclosure scan and the diagnostics all use it;

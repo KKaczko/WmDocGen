@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
 
-from wm_doc.adapters import operation_phrase, sql_action
+from wm_doc.adapters import operation_phrase, sql_action, statement_label
 from wm_doc.builtins import BuiltinEffect, builtin_effect, is_builtin_name
 from wm_doc.callgraph import summary_order
 from wm_doc.external_systems import EMPTY_CATALOG, ExternalSystemCatalog, system_label
@@ -41,6 +41,7 @@ from wm_doc.ir import (
 )
 from wm_doc.jdbc_facts import caller_lines
 from wm_doc.pseudocode import call_inputs
+from wm_doc.sql_analysis import OBJECT_NAME, PROCEDURE_NAME
 from wm_doc.triggers import trigger_summary
 
 MAX_VIA_DEPTH = 6
@@ -307,23 +308,33 @@ def adapter_effects(
     if analysis is not None and analysis.status != "not_analysed":
         effects: list[DataEffect] = []
         statement = analysis.statement
+        label = statement_label(statement)
         kind = details.jdbc.template_kind if details.jdbc is not None else ""
         for item in analysis.objects:
             name = f"{item.schema_name}.{item.name}" if item.schema_name else item.name
             effects.append(
                 DataEffect(
                     f"table `{name}`",
-                    f"{sql_action(statement, item.access)} ({statement} in {kind})",
+                    f"{sql_action(statement, item.access)} ({label} in {kind})",
                     where,
                     ADAPTER_SQL_KNOWN_FROM,
                 )
             )
         for placeholder in analysis.placeholders:
-            if "object name" in placeholder.contexts:
+            if OBJECT_NAME in placeholder.contexts:
                 effects.append(
                     DataEffect(
                         f"a table named at run time by `${{{placeholder.name}}}`",
-                        f"reads or changes ({statement} in {kind})",
+                        f"reads or changes ({label} in {kind})",
+                        where,
+                        ADAPTER_SQL_KNOWN_FROM,
+                    )
+                )
+            if PROCEDURE_NAME in placeholder.contexts:
+                effects.append(
+                    DataEffect(
+                        f"a procedure named at run time by `${{{placeholder.name}}}`",
+                        f"calls ({kind})",
                         where,
                         ADAPTER_SQL_KNOWN_FROM,
                     )

@@ -67,6 +67,7 @@ export interface SearchIndex {
   contract: "wm-doc-explorer.v1";
   packages: SearchPackage[];
   services: SearchService[];
+  tables: SearchTable[];
 }
 /**
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
@@ -84,13 +85,31 @@ export interface SearchPackage {
  * via the `definition` "SearchService".
  */
 export interface SearchService {
-  analysis: "full" | "partial" | "opaque";
+  analysis: "full" | "partial" | "configuration" | "configuration-part" | "opaque";
   description: "approved" | "stale" | "draft" | "edited" | "none";
   id: string;
   kind: "flow" | "java" | "adapter" | "opaque";
   name: string;
   package: string;
   purpose: string | null;
+}
+/**
+ * A database table and the JDBC adapter services that use it directly.
+ *
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "SearchTable".
+ */
+export interface SearchTable {
+  name: string;
+  uses: TableUse[];
+}
+/**
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "TableUse".
+ */
+export interface TableUse {
+  access: "read" | "write" | "read-write" | "unknown";
+  serviceId: string;
 }
 /**
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
@@ -142,15 +161,19 @@ export interface AdapterInfo {
  * A decoded JDBC adapter service's configuration and SQL (owner decision, M15 extension).
  *
  * `sql` is the template exactly as configured when the analysis kept it and the build did
- * not exclude it; `sql_state` says which. Everything else is identifiers and structure.
+ * not exclude it; `sql_state` says which. `conditions` are the comparisons with a value
+ * written in that SQL (`CHANNEL = 'WEB'`), present only with it. Everything else is
+ * identifiers and structure.
  *
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
  * via the `definition` "JdbcInfo".
  */
 export interface JdbcInfo {
   binds: JdbcBind[];
+  conditions: string[];
   findings: JdbcFinding[];
   hypotheses: string[];
+  keyFindings: JdbcFinding[];
   maxRows: string | null;
   notes: string[];
   procedure: string | null;
@@ -190,7 +213,7 @@ export interface JdbcBind {
 export interface JdbcFinding {
   basis: string;
   code: string;
-  kind: "fact" | "inferred" | "risk" | "unknown";
+  kind: "fact" | "inferred" | "risk" | "unknown" | "not-read";
   text: (TextSegment | CodeSegment)[];
 }
 /**
@@ -241,6 +264,7 @@ export interface JdbcSubstitution {
 export interface JdbcTable {
   access: "read" | "write" | "read-write";
   clauses: string[];
+  entry: string | null;
   name: string;
   schemaName: string | null;
 }
@@ -252,7 +276,7 @@ export interface AnalysisInfo {
   disabledSteps: number;
   findings: Finding[];
   findingsTotal: number;
-  status: "full" | "partial" | "opaque";
+  status: "full" | "partial" | "configuration" | "configuration-part" | "opaque";
 }
 /**
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
@@ -293,7 +317,7 @@ export interface Call {
   relation: "invokes" | "transformer" | "java-invoke" | "call-like";
   status: "resolved" | "platform" | "outside" | "unresolved" | "dynamic" | "unsupported";
   target: string;
-  targetAnalysis: ("full" | "partial" | "opaque") | null;
+  targetAnalysis: ("full" | "partial" | "configuration" | "configuration-part" | "opaque") | null;
   targetId: string | null;
   targetKind: ("flow" | "java" | "adapter" | "opaque") | null;
 }
@@ -635,7 +659,7 @@ export interface PackageEntryPoint {
  * via the `definition` "PackageService".
  */
 export interface PackageService {
-  analysis: "full" | "partial" | "opaque";
+  analysis: "full" | "partial" | "configuration" | "configuration-part" | "opaque";
   description: "approved" | "stale" | "draft" | "edited" | "none";
   id: string;
   kind: "flow" | "java" | "adapter" | "opaque";

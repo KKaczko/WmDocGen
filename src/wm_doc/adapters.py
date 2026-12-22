@@ -66,6 +66,9 @@ from wm_doc.ir import (
 from wm_doc.secret_guard import is_secret_name
 from wm_doc.sql_analysis import analyze_sql
 
+# Bump with every change of what is read from an adapter document (the analysis cache keys on it).
+ADAPTER_READING_VERSION = 2
+
 STRING_TOKEN = 0x04
 ARRAY_MARKER = 0x0A
 MAX_BLOB_BYTES = 1_000_000
@@ -461,6 +464,15 @@ SQL_ACTIONS: dict[str, tuple[str, str]] = {
 }
 
 
+# How the statement types that are not one SQL verb read in a sentence.
+_STATEMENT_LABELS = {"BLOCK": "a block of statements", "OTHER": "statement not recognised"}
+
+
+def statement_label(statement: str | None) -> str:
+    """`SELECT`, or words for a block of statements and an unknown statement."""
+    return _STATEMENT_LABELS.get(statement or "OTHER", statement or "")
+
+
 def sql_action(statement: str | None, access: str) -> str:
     """`reads` / `inserts rows into` ... for one table of an analysed SQL template."""
     read, write = SQL_ACTIONS.get(statement or "", ("reads", "changes"))
@@ -524,7 +536,7 @@ def operation_phrase(details: AdapterDetails) -> str:
     analysis = jdbc.sql_analysis if jdbc is not None and jdbc.supported else None
     if analysis is not None and analysis.status != "not_analysed" and analysis.statement:
         kind = "dynamic SQL" if details.operation == "DynamicSQL" else "custom SQL"
-        return f"runs {kind} ({analysis.statement})"
+        return f"runs {kind} ({statement_label(analysis.statement)})"
     with_table, without = OPERATIONS.get(details.operation or "", ("uses", "runs an operation"))
     return with_table if details.tables else without
 

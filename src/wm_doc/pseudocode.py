@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from wm_doc.adapters import operation_phrase, sql_objects_phrase
+from wm_doc.adapters import operation_phrase, sql_objects_phrase, statement_label
 from wm_doc.analysis import _apply_free_text_policy, _xml_path
 from wm_doc.builtins import builtin_effect, is_builtin_name
 from wm_doc.config import AppConfig
@@ -28,6 +28,7 @@ from wm_doc.ir import (
     FlowNode,
     FlowNodeType,
     FlowService,
+    JdbcServiceConfig,
     LiteralDisclosure,
     MappingEndpoint,
     MappingOperation,
@@ -39,7 +40,14 @@ from wm_doc.ir import (
     TextDisclosure,
     TextValue,
 )
-from wm_doc.jdbc_facts import KIND_LABELS, adapter_findings
+from wm_doc.jdbc_facts import (
+    KIND_LABELS,
+    adapter_findings,
+    bind_links,
+    shown_conditions,
+    statement_shape,
+    substitution_links,
+)
 from wm_doc.xmlsafe import XmlParseError, XmlSecurityError, parse_xml_file
 
 if TYPE_CHECKING:
@@ -65,7 +73,8 @@ class PseudocodeDetail:
     """How much mapping detail to include; lowered when a prompt must shrink.
 
     `sql_chars` caps a JDBC adapter's own SQL template and `callee_sql_chars` the SQL of the
-    adapters a service calls (None: no cap, 0: left out; the decoded statement stays).
+    adapters a service calls, shown once per adapter (None: no cap, 0: left out; the decoded
+    statement stays).
     """
 
     max_copies_per_map: int = 6
@@ -76,14 +85,23 @@ class PseudocodeDetail:
 
 
 FULL_DETAIL = PseudocodeDetail()
+SHORT_SQL_DETAIL = PseudocodeDetail(sql_chars=8000, callee_sql_chars=2000)
+STATEMENT_DETAIL = PseudocodeDetail(sql_chars=2000, callee_sql_chars=0)
 REDUCED_DETAIL = PseudocodeDetail(
-    max_copies_per_map=0, max_sets_per_map=4, sql_chars=8000, callee_sql_chars=2000
+    max_copies_per_map=0, max_sets_per_map=4, sql_chars=2000, callee_sql_chars=0
 )
 MINIMAL_DETAIL = PseudocodeDetail(
     max_copies_per_map=0, max_sets_per_map=0, sql_chars=2000, callee_sql_chars=0
 )
-# Tried in order until the prompt fits the model's context window.
-DETAIL_LADDER = (FULL_DETAIL, REDUCED_DETAIL, MINIMAL_DETAIL)
+# Tried in order until the prompt fits the model's context window: SQL text goes before the
+# service's own mappings.
+DETAIL_LADDER = (
+    FULL_DETAIL,
+    SHORT_SQL_DETAIL,
+    STATEMENT_DETAIL,
+    REDUCED_DETAIL,
+    MINIMAL_DETAIL,
+)
 
 
 def render_pseudocode(
@@ -108,7 +126,8 @@ def render_pseudocode(
     ids (`[D1]`, `[D1.c2]`, `[C3]`, `[E1]`) and named LOOP and TRY blocks show their names,
     so a model can refer to them; without it the view is unchanged. `callee_adapters`
     adds, under each call of a decoded JDBC adapter service, its statement, which field of
-    this call feeds each bind parameter and substitution, and its SQL (`detail` caps it).
+    this call feeds each bind parameter and substitution, and under the first call its SQL
+    (`detail` caps it).
     """
     comments = comments if detail.include_comments and comments else {}
     lines = [f"service {service.identity.full_name}  [{service.service_type.value}]"]
@@ -204,7 +223,6 @@ def jdbc_prompt_lines(service: FlowService, sql_chars: int | None = None) -> lis
     details = service.adapter
     assert details is not None and details.jdbc is not None
     config = details.jdbc
-    analysis = config.sql_analysis
     lines = [
         "implementation: JDBC adapter service; one configured SQL statement, no FLOW steps",
         f"  template: {config.template_kind} ({operation_phrase(details)})",
@@ -216,42 +234,27 @@ def jdbc_prompt_lines(service: FlowService, sql_chars: int | None = None) -> lis
         if config.sql is not None
         else "  SQL template: not configured"
     ]
-    if analysis is not None:
+    if config.sql_analysis is not None:
         lines.append("  statement: " + _statement_summary(details))
-    for item in config.inputs:
-        bind = (
-            analysis.binds[item.position - 1]
-            if analysis is not None and item.position <= len(analysis.binds)
-            else None
-        )
-        compared = (
-            f" -> {bind.operator} `{bind.column}`"
-            if bind is not None and bind.column and bind.operator
-            else (f" -> {bind.role}" if bind is not None and bind.role != "value" else "")
-        )
+    lines += _condition_lines(config)
+    for link in bind_links(config):
+        compared = f" -> {link.meets}" if link.meets else ""
         lines.append(
-            f"  bind parameter {item.position} (`?`): input `{item.field or '?'}` "
-            f"({item.field_type or 'type not set'}, {item.jdbc_type or 'JDBC type not set'})"
+            f"  bind parameter {link.position} (`?`): input `{link.field or '?'}` "
+            f"({link.field_type or 'type not set'}, {link.jdbc_type or 'JDBC type not set'})"
             f"{compared}"
         )
-    placeholders = {item.name: item for item in analysis.placeholders} if analysis else {}
-    for variable in config.variables:
-        where = placeholders.get(variable.name)
-        context = (
-            f"; in the SQL: {', '.join(where.contexts)}"
-            + (f" for `{where.column}`" if where.column else "")
-            if where is not None
-            else "; not found in the SQL"
-        )
+    for item in substitution_links(config):
+        context = f"; in the SQL: {item.stands}" if item.stands else "; not found in the SQL"
         lines.append(
-            f"  text substitution `${{{variable.name}}}`: input `{variable.field or '?'}` "
-            f"({variable.field_type or 'type not set'}), inserted into the SQL text{context}"
+            f"  text substitution `${{{item.name}}}`: input `{item.field or '?'}` "
+            f"({item.field_type or 'type not set'}), inserted into the SQL text{context}"
         )
-    for item in config.outputs:
+    for output in config.outputs:
         lines.append(
-            f"  output column {item.position}: `{item.field or '?'}` "
-            f"({item.jdbc_type or 'JDBC type not set'}) -> `{item.result_field or '?'}` "
-            f"({item.result_type or 'type not set'})"
+            f"  output column {output.position}: `{output.field or '?'}` "
+            f"({output.jdbc_type or 'JDBC type not set'}) -> `{output.result_field or '?'}` "
+            f"({output.result_type or 'type not set'})"
         )
     if config.sql_output_field:
         lines.append(
@@ -268,27 +271,24 @@ def jdbc_prompt_lines(service: FlowService, sql_chars: int | None = None) -> lis
     findings = adapter_findings(service)
     if findings:
         lines.append("  findings:")
-        lines += [f"    [{KIND_LABELS[item.kind]}] {item.text}" for item in findings]
+        lines += [f"    [{KIND_LABELS[found.kind]}] {found.text}" for found in findings]
     return lines
+
+
+def _condition_lines(config: JdbcServiceConfig) -> list[str]:
+    """The conditions with a value written in the SQL: they stay when its text is cut."""
+    conditions = shown_conditions(config)
+    return ["  fixed in the SQL: " + "; ".join(conditions)] if conditions else []
 
 
 def _statement_summary(details: AdapterDetails) -> str:
     assert details.jdbc is not None and details.jdbc.sql_analysis is not None
     analysis = details.jdbc.sql_analysis
-    parts = [analysis.statement or "OTHER"]
+    parts = [statement_label(analysis.statement)]
     objects = sql_objects_phrase(details)
     if objects:
         parts.append(objects)
-    parts.append("WHERE: " + ("yes" if analysis.where else "no"))
-    parts.append("ORDER BY: " + (analysis.order_by or "none"))
-    if analysis.pagination:
-        parts.append("pagination: " + ", ".join(analysis.pagination))
-    if analysis.joins:
-        parts.append(f"joins: {analysis.joins}")
-    if analysis.group_by:
-        parts.append("GROUP BY: yes")
-    if analysis.set_operations:
-        parts.append("set operations: " + ", ".join(analysis.set_operations))
+    parts += statement_shape(analysis)
     if analysis.status != "analysed":
         parts.append(f"read {analysis.status.replace('_', ' ')}: " + "; ".join(analysis.notes))
     return "; ".join(parts)
@@ -358,13 +358,20 @@ def callee_adapters_lookup(services: Mapping[str, FlowService]) -> CalleeAdapter
 
 
 def adapter_call_lines(
-    caller: FlowService, call_id: str | None, adapter: FlowService, sql_chars: int | None
+    caller: FlowService,
+    call_id: str | None,
+    adapter: FlowService,
+    sql_chars: int | None,
+    *,
+    first: bool = True,
 ) -> list[str]:
-    """Under a call of a JDBC adapter: its statement, what this call feeds into it, its SQL."""
+    """Under a call of a JDBC adapter: its statement, what this call feeds into it, its SQL.
+
+    The SQL and its fixed conditions stand only under the `first` call of an adapter.
+    """
     details = adapter.adapter
     assert details is not None and details.jdbc is not None
     config = details.jdbc
-    analysis = config.sql_analysis
     given = call_inputs(caller, call_id) if call_id is not None else {}
     record = config.input_record
 
@@ -376,32 +383,24 @@ def adapter_call_lines(
         source = found[0] if found is not None else "not set in this call's input map"
         return f"input `{path}` <- {source}"
 
-    head = f"{config.template_kind} runs {analysis.statement if analysis else 'SQL'}"
+    analysis = config.sql_analysis
+    statement = statement_label(analysis.statement) if analysis is not None else "SQL"
+    head = f"{config.template_kind} runs {statement}"
     objects = sql_objects_phrase(details)
     lines = [f"jdbc: {head}" + (f" {objects}" if objects else "")]
-    binds = analysis.binds if analysis is not None else []
-    for item in config.inputs:
-        bind = binds[item.position - 1] if item.position <= len(binds) else None
-        meets = (
-            f" ({bind.operator} `{bind.column}`)"
-            if bind is not None and bind.column and bind.operator
-            else (f" ({bind.role})" if bind is not None and bind.role != "value" else "")
-        )
-        lines.append(f"  bind ?{item.position}{meets}: {fed(item.field)}")
-    placeholders = {item.name: item for item in analysis.placeholders} if analysis else {}
-    for variable in config.variables:
-        where = placeholders.get(variable.name)
-        context = (
-            f" ({', '.join(where.contexts)}"
-            + (f" for `{where.column}`" if where.column else "")
-            + ")"
-            if where is not None
-            else ""
-        )
-        lines.append(f"  text substitution `${{{variable.name}}}`{context}: {fed(variable.field)}")
-    results = [f"`{item.result_field}`" for item in config.outputs if item.result_field]
+    for link in bind_links(config):
+        meets = f" ({link.meets})" if link.meets else ""
+        lines.append(f"  bind ?{link.position}{meets}: {fed(link.field)}")
+    for item in substitution_links(config):
+        stands = f" ({item.stands})" if item.stands else ""
+        lines.append(f"  text substitution `${{{item.name}}}`{stands}: {fed(item.field)}")
+    results = [f"`{output.result_field}`" for output in config.outputs if output.result_field]
     if results:
         lines.append("  rows returned in " + ", ".join(results))
+    if not first:
+        shown = [] if sql_chars == 0 else ["  SQL: as shown under the first call of this service"]
+        return lines + shown
+    lines += _condition_lines(config)
     lines += _sql_block(config.sql, sql_chars, "  ", bool(config.variables))
     return lines
 
@@ -475,6 +474,7 @@ class _FlowRenderer:
     ) -> None:
         self.service = service
         self.callee_adapters = callee_adapters
+        self.shown_adapters: set[str] = set()  # their SQL is written once
         self.annotate = logic is not None
         self.ids: dict[str, str] = {}
         if logic is not None:
@@ -626,9 +626,14 @@ class _FlowRenderer:
         )
         if adapter is not None:
             for line in adapter_call_lines(
-                self.service, node.call_occurrence_id, adapter, self.detail.callee_sql_chars
+                self.service,
+                node.call_occurrence_id,
+                adapter,
+                self.detail.callee_sql_chars,
+                first=target not in self.shown_adapters,
             ):
                 self.emit(depth + 1, line)
+            self.shown_adapters.add(target)
 
     def _is_output_map(self, node: FlowNode) -> bool:
         flow_map = self.maps.get(node.structural_path)

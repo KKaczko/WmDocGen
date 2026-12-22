@@ -43,7 +43,7 @@ from wm_doc.ir import (
 )
 from wm_doc.render.document_markdown import document_markdown_filename
 from wm_doc.render.flow_markdown import render_decisions_section
-from wm_doc.render.jdbc_markdown import render_jdbc_section
+from wm_doc.render.jdbc_markdown import render_jdbc_section, render_key_findings
 from wm_doc.render.service_summary import derived_layer, render_service_summary
 
 if TYPE_CHECKING:
@@ -68,6 +68,12 @@ _TEMPLATE = Template(
 > {{ doc_badge }}
 
 {{ doc_body }}
+
+{% endif %}
+{% if jdbc_key_findings %}
+## Worth Checking
+
+{{ jdbc_key_findings }}
 
 {% endif %}
 ## Identity
@@ -115,8 +121,9 @@ Read from the JDBC adapter service's configuration (allow-listed fields only). T
 configuration uses a binary structure the decoder does not support
 ({{ service.adapter.decode_problem }}), so only these fields were read.
 {% else -%}
-Read from the JDBC adapter service's configuration (allow-listed fields only; the SQL text,
-server and credentials are not read).
+Read from the JDBC adapter service's configuration (allow-listed fields only; server and
+credentials are never read). wm-doc reads the statement of DynamicSQL and CustomSQL services
+only, so columns, conditions and parameters are not known here.
 {% endif %}
 {% if service.adapter.decode_hypotheses %}
 **Unconfirmed reading.** This configuration was decoded with readings no sample has confirmed
@@ -398,16 +405,17 @@ def render_service_markdown(
     logic = compute_flow_logic(service)
     lineage = compute_flow_lineage(service, logic, signatures, writes=writes)
     scenarios = compute_flow_scenarios(service, logic, lineage, signatures, writes=writes)
+    callers = [
+        analysed[dependency.source_service]
+        for dependency in incoming_dependencies
+        if analysed is not None and dependency.source_service in analysed
+    ]
     inputs = (
         compute_decision_inputs(
             service,
             logic,
             lineage,
-            callers=[
-                analysed[dependency.source_service]
-                for dependency in incoming_dependencies
-                if dependency.source_service in analysed
-            ],
+            callers=callers,
             signatures=signatures or {},
             writes=writes or {},
         )
@@ -429,14 +437,8 @@ def render_service_markdown(
         layer_text=derived_layer(service) or service.classification.layer,
         description_text=description_text,
         source_service_type=service.source_service_type or "<not declared>",
-        jdbc_section=render_jdbc_section(
-            service,
-            [
-                analysed[dependency.source_service]
-                for dependency in incoming_dependencies
-                if analysed is not None and dependency.source_service in analysed
-            ],
-        ),
+        jdbc_section=render_jdbc_section(service, callers),
+        jdbc_key_findings=render_key_findings(service, callers),
         adapter_tables=_adapter_tables(service),
         incoming_dependencies=incoming_dependencies,
         process_memberships=process_memberships,

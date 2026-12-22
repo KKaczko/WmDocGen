@@ -58,8 +58,9 @@ def render_artifact_inventory(analysis: AnalysisResult) -> str:
     if opaque_types:
         lines += [
             (
-                "Services whose `svc_type` is not FLOW or Java, such as adapter services. Only "
-                "their name and signature are documented."
+                "Services whose `svc_type` is not FLOW or Java, such as adapter services. Their "
+                "name and signature are documented; JDBC adapter services also their "
+                "configuration (see below)."
             ),
             "",
             "| Service type | Count | Examples |",
@@ -194,6 +195,9 @@ def _adapter_service_section(opaque: list[FlowService]) -> list[str]:
         lines += [
             "",
             "### Tables written by more than one adapter service",
+            "",
+            "From the SQL of decoded services and the configured table of Insert, Update, Delete "
+            "and batch templates. A table written with and without its schema is listed twice.",
             "",
             "| Table | Adapter services |",
             "| --- | --- |",

@@ -1740,7 +1740,7 @@ def test_policy_snapshot_records_secret_guard(tmp_path) -> None:
     assert analysis.extraction_policy.literal_mode == "include"
     assert analysis.extraction_policy.free_text_mode == "include"
     assert analysis.extraction_policy.secret_guard.enabled is True
-    assert analysis.extraction_policy.secret_guard.strategy_version == "secret-guard.v2"
+    assert analysis.extraction_policy.secret_guard.strategy_version == "secret-guard.v3"
     assert "D:/Dev" not in payload
     assert "D:\\Dev" not in payload
 
@@ -1917,7 +1917,7 @@ def test_document_markdown_renders_disclosure_policy_modes(tmp_path) -> None:
         assert f"- Free text mode: {free_text_mode.value}" in markdown
         assert f"- Literal mode: {literal_mode.value}" in markdown
         assert "- Secret guard: enabled" in markdown
-        assert "- Secret guard strategy: secret-guard.v2" in markdown
+        assert "- Secret guard strategy: secret-guard.v3" in markdown
 
 
 def test_malformed_nested_record_findings_are_explicit(tmp_path) -> None:

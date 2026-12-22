@@ -231,7 +231,9 @@ def test_adapter_configuration_is_the_allow_listed_one(built: dict[str, bytes]) 
         # Insert is decoded but not interpreted: no SQL, parameters or findings.
         "jdbc": {
             "binds": [],
+            "conditions": [],
             "findings": [],
+            "keyFindings": [],
             "hypotheses": [],
             "maxRows": None,
             "notes": [],
@@ -264,10 +266,10 @@ def test_a_dynamic_sql_adapter_shows_its_sql_parameters_and_findings(
         "WHERE o.ID = ? AND o.STATUS IN (${STATUSES}) ORDER BY o.ID"
     )
     assert [(b["position"], b["field"], b["column"]) for b in jdbc["binds"]] == [
-        (1, "orderId", "o.ID")
+        (1, "orderId", "ORDERS.ID")
     ]
     assert [(s["name"], s["contexts"], s["column"]) for s in jdbc["substitutions"]] == [
-        ("STATUSES", ["value list"], "o.STATUS")
+        ("STATUSES", ["value list"], "ORDERS.STATUS")
     ]
     assert [r["resultField"] for r in jdbc["results"]] == [
         "results[].id",
@@ -278,7 +280,13 @@ def test_a_dynamic_sql_adapter_shows_its_sql_parameters_and_findings(
     assert kinds["sql-injection-exposure"] == "risk"
     assert kinds["text-substitution"] == "inferred"
     assert jdbc["tables"] == [
-        {"access": "read", "clauses": ["FROM"], "name": "ORDERS", "schemaName": None}
+        {
+            "access": "read",
+            "clauses": ["FROM"],
+            "entry": "ORDERS",
+            "name": "ORDERS",
+            "schemaName": None,
+        }
     ]
     manifest = json.loads(built["manifest.json"])
     assert manifest["disclosure"]["sql"] == "included"

@@ -28,6 +28,11 @@ const index: SearchIndex = {
   packages: [
     { id: "00000000000000aa", name: "OrdersApi", services: 2, overview: "none", purpose: null },
   ],
+  tables: [
+    { name: "SALES.ORDERS", uses: [{ serviceId: "00000000000000bb", access: "write" }] },
+    { name: "ORDER_LINES", uses: [{ serviceId: "00000000000000bb", access: "read" }] },
+    { name: "LOG", uses: [] },
+  ],
 };
 const searcher = createSearcher(index);
 const names = (text: string) => searcher.query(text).map((hit) => hit.item.name);
@@ -66,6 +71,25 @@ describe("createSearcher", () => {
     expect(names("orders nothing-like-this")).toEqual([]);
   });
 
+  it("finds tables with or without their schema, after the services", () => {
+    const hits = searcher.query("lines");
+    expect(hits.map((hit) => [hit.type, hit.item.name])).toEqual([["table", "ORDER_LINES"]]);
+    expect(names("sales.orders")).toEqual(["SALES.ORDERS"]);
+    const types = searcher.query("order").map((hit) => hit.type);
+    expect(types.lastIndexOf("service")).toBeLessThan(types.indexOf("table"));
+  });
+
+  it("puts a table named exactly like the query before services that contain it", () => {
+    expect(names("orders")[0]).toBe("SALES.ORDERS");
+    expect(names("log")[0]).toBe("LOG");
+    // A service of that very name still comes first.
+    const both = createSearcher({
+      ...index,
+      services: [service("db.util:orders")],
+    });
+    expect(both.query("orders")[0]?.item.name).toBe("db.util:orders");
+  });
+
   it("lists packages after services and ignores empty queries", () => {
     const hits = searcher.query("ordersapi");
     expect(hits.at(-1)?.type).toBe("package");
@@ -74,7 +98,7 @@ describe("createSearcher", () => {
 
   it("is deterministic and limited", () => {
     expect(names("o")).toEqual(names("o"));
-    expect(searcher.query("o", { services: 2, packages: 0 })).toHaveLength(2);
+    expect(searcher.query("o", { services: 2, packages: 0, tables: 0 })).toHaveLength(2);
   });
 
   it("stays fast at production size", () => {

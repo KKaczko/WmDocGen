@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wm_doc.adapters import sql_objects_phrase
+from wm_doc.adapters import sql_objects_phrase, statement_label
 from wm_doc.describer import (
     AnswerSpec,
     DescribeError,
@@ -41,6 +41,7 @@ from wm_doc.describer import (
 )
 from wm_doc.effects import ServiceFacts, compute_service_facts, entry_markers
 from wm_doc.ir import AnalysisResult, FlowService, ServiceType
+from wm_doc.jdbc_facts import bind_links
 from wm_doc.ollama_provider import ModelProvider
 from wm_doc.render.service_summary import render_service_summary
 from wm_doc.service_docs import (
@@ -236,15 +237,14 @@ def adapter_statement(service: FlowService) -> str | None:
     if details is None or config is None or not config.supported:
         return None
     analysis = config.sql_analysis
-    head = (analysis.statement or "SQL") if analysis is not None else "SQL not read"
+    head = statement_label(analysis.statement) if analysis is not None else "SQL not read"
     objects = sql_objects_phrase(details)
     parts = [f"{head} {objects}" if objects else head]
-    if analysis is not None:
-        columns = [f"`{bind.column}`" for bind in analysis.binds if bind.column]
-        if columns:
-            parts.append("binds " + ", ".join(dict.fromkeys(columns)))
-        if analysis.pagination:
-            parts.append("paged by " + ", ".join(analysis.pagination))
+    columns = [f"`{link.column}`" for link in bind_links(config) if link.column]
+    if columns:
+        parts.append("binds " + ", ".join(dict.fromkeys(columns)))
+    if analysis is not None and analysis.pagination:
+        parts.append("paged by " + ", ".join(analysis.pagination))
     if config.variables:
         parts.append(
             "substitutes " + ", ".join(f"`${{{item.name}}}`" for item in config.variables)

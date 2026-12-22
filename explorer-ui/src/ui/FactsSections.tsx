@@ -1,3 +1,5 @@
+import { Link } from "react-router";
+
 import type {
   AdapterInfo,
   DocumentUse,
@@ -6,6 +8,7 @@ import type {
   JdbcFinding,
   JdbcInfo,
 } from "../contract";
+import { tablePath } from "./labels";
 import { PathChain, RichText } from "./RichText";
 import { SectionHeading } from "./SectionHeading";
 
@@ -194,7 +197,40 @@ const FINDING_KINDS: Record<JdbcFinding["kind"], string> = {
   inferred: "Inferred",
   risk: "Potential risk",
   unknown: "Unknown at run time",
+  "not-read": "Not read by wm-doc",
 };
+
+const READ_STATUS: Record<string, string> = {
+  analysed: "The SQL was read completely.",
+  partial: "The SQL was read in part: tables, columns or conditions may be missing here.",
+  not_analysed: "The SQL was not read.",
+};
+
+function Findings({ findings }: { findings: readonly JdbcFinding[] }) {
+  return (
+    <ul className="fields jdbc-findings">
+      {findings.map((finding, index) => (
+        <li key={`${finding.code}-${String(index)}`}>
+          <strong>{FINDING_KINDS[finding.kind]}:</strong> <RichText segments={finding.text} />{" "}
+          <span className="field-type">({finding.basis})</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** What to check first about a JDBC adapter service, right under its description. */
+export function KeyFindings({ findings }: { findings: readonly JdbcFinding[] }) {
+  if (findings.length === 0) return null;
+  return (
+    <section className="section" aria-labelledby="key-findings-title">
+      <SectionHeading id="key-findings-title" source="adapter">
+        Worth checking
+      </SectionHeading>
+      <Findings findings={findings} />
+    </section>
+  );
+}
 
 const SQL_STATES: Record<JdbcInfo["sqlState"], string> = {
   included: "",
@@ -225,6 +261,12 @@ export function JdbcDetails({ jdbc }: { jdbc: JdbcInfo }) {
           confirmed yet.
         </p>
       ) : null}
+      {jdbc.findings.length > 0 ? (
+        <>
+          <h3>Findings</h3>
+          <Findings findings={jdbc.findings} />
+        </>
+      ) : null}
       <h3>SQL template</h3>
       {jdbc.sql !== null ? (
         <pre className="sql" aria-label="SQL template">
@@ -238,6 +280,23 @@ export function JdbcDetails({ jdbc }: { jdbc: JdbcInfo }) {
         {jdbc.statement !== null ? <code>{jdbc.statement}</code> : "Not read"}
         {jdbc.shape.length > 0 ? `: ${jdbc.shape.join("; ")}` : null}
       </p>
+      {jdbc.procedure !== null ? (
+        <p>
+          Calls procedure <code>{jdbc.procedure}</code>.
+        </p>
+      ) : null}
+      {jdbc.readStatus !== null ? (
+        <p className={jdbc.readStatus === "analysed" ? "muted" : "note warning"}>
+          {READ_STATUS[jdbc.readStatus] ?? jdbc.readStatus}
+        </p>
+      ) : null}
+      {jdbc.notes.length > 0 ? (
+        <ul className="fields" aria-label="Notes of the SQL reader">
+          {jdbc.notes.map((note, index) => (
+            <li key={`${String(index)}-${note}`}>{note}</li>
+          ))}
+        </ul>
+      ) : null}
       {jdbc.tables.length > 0 ? (
         <div className="table-wrap">
           <table className="table">
@@ -252,7 +311,13 @@ export function JdbcDetails({ jdbc }: { jdbc: JdbcInfo }) {
               {jdbc.tables.map((table) => (
                 <tr key={`${table.schemaName ?? ""}.${table.name}`}>
                   <td>
-                    <code>{table.name}</code>
+                    {table.entry !== null ? (
+                      <Link to={tablePath(table.entry)} className="service-link">
+                        {table.name}
+                      </Link>
+                    ) : (
+                      <code>{table.name}</code>
+                    )}
                   </td>
                   <td>{text(table.schemaName)}</td>
                   <td>{table.access}</td>
@@ -261,6 +326,19 @@ export function JdbcDetails({ jdbc }: { jdbc: JdbcInfo }) {
             </tbody>
           </table>
         </div>
+      ) : null}
+      {jdbc.conditions.length > 0 ? (
+        <>
+          <h3>Values written in the SQL</h3>
+          <ul className="fields">
+            {jdbc.conditions.map((condition, index) => (
+              <li key={`${String(index)}-${condition}`}>
+                <code>{condition}</code>
+              </li>
+            ))}
+          </ul>
+          <p className="note">How they combine (AND, OR or NOT) is in the SQL text.</p>
+        </>
       ) : null}
       {jdbc.binds.length > 0 ? (
         <>
@@ -317,19 +395,6 @@ export function JdbcDetails({ jdbc }: { jdbc: JdbcInfo }) {
               <li key={item.position}>
                 <code>{text(item.resultField)}</code>
                 <span className="field-type">{text(item.jdbcType)}</span>
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
-      {jdbc.findings.length > 0 ? (
-        <>
-          <h3>Findings</h3>
-          <ul className="fields jdbc-findings">
-            {jdbc.findings.map((finding, index) => (
-              <li key={`${finding.code}-${String(index)}`}>
-                <strong>{FINDING_KINDS[finding.kind]}:</strong> <RichText segments={finding.text} />{" "}
-                <span className="field-type">({finding.basis})</span>
               </li>
             ))}
           </ul>

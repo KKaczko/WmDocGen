@@ -34,6 +34,8 @@ const KIND_TAG: Record<SearchService["kind"], string> = {
 const ANALYSIS_TAG: Record<SearchService["analysis"], string> = {
   full: "",
   partial: ", partly analysed",
+  configuration: ", configuration decoded",
+  "configuration-part": ", configuration read in part",
   opaque: ", not analysed",
 };
 const TARGET_TAG: Record<GraphTarget["status"], string> = {
@@ -543,7 +545,14 @@ function Legend() {
         <span className="swatch analysis-partial" /> partly analysed
       </li>
       <li>
-        <span className="swatch analysis-opaque" /> not analysed (adapter, other)
+        <span className="swatch analysis-configuration" /> JDBC adapter, configuration decoded
+      </li>
+      <li>
+        <span className="swatch analysis-configuration-part" /> JDBC adapter, configuration read in
+        part
+      </li>
+      <li>
+        <span className="swatch analysis-opaque" /> not analysed (other service types)
       </li>
       <li>
         <span className="swatch status-platform" /> built-in

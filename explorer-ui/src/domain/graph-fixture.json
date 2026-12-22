@@ -1429,7 +1429,7 @@
     "purpose": null
    },
    {
-    "analysis": "opaque",
+    "analysis": "configuration-part",
     "description": "none",
     "id": "6dd1c2347b997183",
     "kind": "adapter",
@@ -1438,7 +1438,7 @@
     "purpose": null
    },
    {
-    "analysis": "opaque",
+    "analysis": "configuration-part",
     "description": "none",
     "id": "652213848ea96932",
     "kind": "adapter",
@@ -1447,7 +1447,7 @@
     "purpose": null
    },
    {
-    "analysis": "opaque",
+    "analysis": "configuration",
     "description": "none",
     "id": "1f5226be44ea2a03",
     "kind": "adapter",
@@ -1472,6 +1472,34 @@
     "name": "orders.rest.order:_post",
     "package": "OrdersApi",
     "purpose": null
+   }
+  ],
+  "tables": [
+   {
+    "name": "ORDERS",
+    "uses": [
+     {
+      "access": "write",
+      "serviceId": "6dd1c2347b997183"
+     },
+     {
+      "access": "write",
+      "serviceId": "652213848ea96932"
+     },
+     {
+      "access": "read",
+      "serviceId": "1f5226be44ea2a03"
+     }
+    ]
+   },
+   {
+    "name": "ORDER_LINES",
+    "uses": [
+     {
+      "access": "write",
+      "serviceId": "652213848ea96932"
+     }
+    ]
    }
   ]
  }

@@ -203,5 +203,10 @@ function syntheticIndex(services: number, edges: number): GraphIndex {
       return [source, target, "invokes", 1] as [number, number, "invokes", number];
     }),
   };
-  return indexGraph(graph, { contract: "wm-doc-explorer.v1", services: entries, packages: [] });
+  return indexGraph(graph, {
+    contract: "wm-doc-explorer.v1",
+    services: entries,
+    packages: [],
+    tables: [],
+  });
 }

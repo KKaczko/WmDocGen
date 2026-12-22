@@ -11,6 +11,7 @@ import base64
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 from flowxml import FlowPackage, copy, extraction_config, invoke, loop, record, set_, string
@@ -29,11 +30,20 @@ from wm_doc.config import ExtractionMode, load_config
 from wm_doc.describer import DescribeOptions, current_facts_hashes, describe_services
 from wm_doc.effects import ADAPTER_SQL_KNOWN_FROM, call_inputs, compute_service_facts
 from wm_doc.explorer.build import ExplorerOptions, build_bundle
+from wm_doc.explorer.contract import SqlShown
 from wm_doc.explorer.inputs import explorer_inputs
 from wm_doc.explorer.write import render_data_files
 from wm_doc.idata_binary import BinaryArray, BinaryDocument, Value, encode_idata
 from wm_doc.ir import AdapterDecoding, AnalysisResult, FlowService, TextDisclosure
-from wm_doc.jdbc_facts import adapter_findings, adapter_uses, use_findings
+from wm_doc.jdbc_facts import (
+    KIND_LABELS,
+    adapter_findings,
+    adapter_uses,
+    bind_links,
+    jdbc_config,
+    key_findings,
+    use_findings,
+)
 from wm_doc.ollama_provider import (
     ProviderCheckResult,
     ProviderGenerationRequest,
@@ -45,6 +55,7 @@ from wm_doc.render.analysis_json import render_analysis_json
 from wm_doc.render.artifact_markdown import render_artifact_inventory
 from wm_doc.render.service_markdown import render_service_markdown
 from wm_doc.service_docs import doc_path
+from wm_doc.stats import render_stats
 from wm_doc.summarizer import fit_facts, unknown_names
 
 DYNAMIC = f"{NAMESPACE}:dynamicSQL"
@@ -424,8 +435,8 @@ def test_a_count_read_by_an_unconfirmed_encoding_is_marked(tmp_path: Path) -> No
     assert "**Unconfirmed reading.**" in render_service_markdown(service)
 
 
-def test_an_unsupported_structure_falls_back_to_the_identity_fields(tmp_path: Path) -> None:
-    # An unknown type tag (0x07) where a value belongs: no reading lifts that.
+def _unsupported_structure() -> str:
+    """An unknown type tag (0x07) where a value belongs: no reading lifts that."""
     raw = (
         bytes([0x0B, 0x04, 0, 0, 0, 1, 0x05, 0x01])
         + _text(MEM)
@@ -441,9 +452,14 @@ def test_an_unsupported_structure_falls_back_to_the_identity_fields(tmp_path: Pa
         + bytes([0x07, 0x01])
         + bytes([0x02, 0x00, 0x02, 0x00])
     )
+    return base64.b64encode(raw).decode("ascii")
+
+
+def test_an_unsupported_structure_falls_back_to_the_identity_fields(tmp_path: Path) -> None:
     root = tmp_path / "packages"
-    folder = root / PACKAGE / "ns" / "orders" / "db" / "longSql"
-    _write_adapter(folder, base64.b64encode(raw).decode("ascii"))
+    _write_adapter(
+        root / PACKAGE / "ns" / "orders" / "db" / "longSql", _unsupported_structure()
+    )
 
     service = _service(_analysis(root), "orders.db:longSql")
     details = service.adapter
@@ -458,27 +474,31 @@ def test_an_unsupported_structure_falls_back_to_the_identity_fields(tmp_path: Pa
     assert "does not support" in render_service_markdown(service)
 
 
-def test_unverified_templates_keep_the_identity_and_name_their_properties(tmp_path: Path) -> None:
-    root = tmp_path / "packages"
+def _configured(template: str, table: str, schema: str = "SALES") -> BinaryDocument:
+    """An adapter service of another template, whose table is configured rather than in SQL."""
     properties = BinaryDocument(
         MEM,
         (
-            ("tables.tableName", _strings("ORDERS")),
-            ("tables.schemaName", _strings("SALES")),
+            ("tables.tableName", _strings(table)),
+            ("tables.schemaName", _strings(schema)),
             ("columnNames", _strings("ID")),
             ("password", "s3cret-Pa55"),
         ),
     )
-    document = BinaryDocument(
+    return BinaryDocument(
         MEM,
         (
-            ("serviceTemplateName", "com.wm.adapter.wmjdbc.services.Select"),
+            ("serviceTemplateName", f"com.wm.adapter.wmjdbc.services.{template}"),
             ("connectionName", "orders.db:conn"),
             ("templateProperties", properties),
             ("adapterType", "JDBCAdapter"),
         ),
     )
-    _adapter_node(root, "orders.db:selectOrders", document)
+
+
+def test_unverified_templates_keep_the_identity_and_name_their_properties(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    _adapter_node(root, "orders.db:selectOrders", _configured("Select", "ORDERS"))
     service = _service(_analysis(root), "orders.db:selectOrders")
     details = service.adapter
     assert details is not None and details.jdbc is not None
@@ -526,6 +546,123 @@ def test_pagination_without_order_and_unbounded_selects_are_risks(tmp_path: Path
     assert page["pagination-without-order"] == "risk"
     assert every["unbounded-query"] == "risk"
     assert "unbounded-query" not in page
+
+
+@pytest.mark.parametrize(
+    ("sql", "text"),
+    [
+        ("SELECT * FROM ORDERS", "it returns every row of its tables"),
+        ("SELECT a FROM ORDERS, ITEMS", "it returns every row of its tables"),
+        ("SELECT s, COUNT(*) FROM ORDERS GROUP BY s", "returns one row per group"),
+        ("SELECT * FROM A JOIN B ON A.i = B.i AND B.x = 1", "only its join conditions"),
+        ("SELECT * FROM (SELECT * FROM A WHERE x = 1) v", "only its join conditions"),
+        ("SELECT COUNT(*) FROM ORDERS", None),
+        ("SELECT ORD_SEQ.NEXTVAL FROM DUAL", None),
+        ("SELECT * FROM ORDERS WHERE x = 1", None),
+    ],
+)
+def test_a_select_without_where_is_a_risk_only_when_it_can_return_many_rows(
+    tmp_path: Path, sql: str, text: str | None
+) -> None:
+    root = tmp_path / "packages"
+    _adapter_node(root, "orders.db:q", _custom_sql(sql))
+    found = {f.code: f.text for f in adapter_findings(_service(_analysis(root), "orders.db:q"))}
+    if text is None:
+        assert "unbounded-query" not in found
+    else:
+        assert text in found["unbounded-query"]
+
+
+def test_a_limit_of_the_sql_reader_is_not_called_unknown_at_run_time(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    sql = "SELECT * FROM TABLE(f(?)) t WHERE t.x = 1"
+    _adapter_node(root, "orders.db:q", _custom_sql(sql, ("a",)))
+    service = _service(_analysis(root), "orders.db:q")
+    [found] = [f for f in adapter_findings(service) if f.code == "sql-partly-read"]
+    assert KIND_LABELS[found.kind] == "not read by wm-doc"
+    page = render_service_markdown(service)
+    # What to check stands before the technical sections.
+    assert page.index("## Worth Checking") < page.index("## Identity")
+    assert page.index("The SQL was read in part") < page.index("## Identity")
+    assert page.index("### Findings") < page.index("### SQL template")
+
+
+def test_the_findings_to_check_first_are_risks_one_per_kind(analysis: AnalysisResult) -> None:
+    services = {s.identity.full_name: s for s in analysis.services}
+    uses, _ = adapter_uses(services[DYNAMIC], [services[CALLER]], call_inputs)
+    found = key_findings(adapter_findings(services[DYNAMIC]) + use_findings(uses) * 3)
+    assert [item.code for item in found] == ["sql-injection-exposure", "query-in-loop"]
+    assert found[1].text.endswith("(and 2 more like it)")
+    assert "## Worth Checking" not in render_service_markdown(services[CALLER])
+
+
+def test_values_written_in_the_sql_are_listed_where_the_sql_is_shown(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    sql = "SELECT * FROM ORDERS o WHERE o.CHANNEL = 'WEB' AND o.STATUS IN ('N', 'P') AND o.ID = ?"
+    _adapter_node(root, "orders.db:web", _custom_sql(sql, ("id",)))
+    analysis = _analysis(root)
+    service = _service(analysis, "orders.db:web")
+    page = render_service_markdown(service)
+    assert "- `ORDERS.CHANNEL = 'WEB'`\n- `ORDERS.STATUS IN ('N', 'P')`\n" in page
+    prompt = render_pseudocode(service, lambda _: None)
+    assert "fixed in the SQL: ORDERS.CHANNEL = 'WEB'; ORDERS.STATUS IN ('N', 'P')" in prompt
+    # The analysis itself keeps the SQL text only, and withholding that withholds the values.
+    assert service.adapter is not None and service.adapter.jdbc is not None
+    assert service.adapter.jdbc.sql_analysis is not None
+    assert "WEB" not in service.adapter.jdbc.sql_analysis.model_dump_json()
+    hidden = _service(_analysis(root, ExtractionMode.REDACT), "orders.db:web")
+    assert "WEB" not in render_service_markdown(hidden)
+    assert "WEB" not in render_pseudocode(hidden, lambda _: None)
+
+
+def test_personal_data_in_the_sql_is_reported_without_the_value(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    sql = "SELECT * FROM PEOPLE WHERE PESEL = '44051401359' AND x = ?"  # the documented example
+    _adapter_node(root, "orders.db:person", _custom_sql(sql, ("x",)))
+    service = _service(_analysis(root), "orders.db:person")
+    [found] = [f for f in adapter_findings(service) if f.code == "personal-data"]
+    assert "a PESEL number" in found.text and "4405140" not in found.text
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ["WHERE HASLO = 'Tajne123!'", "WHERE HASŁO = 'Tajne123!'", "IDENTIFIED BY Tajne123"],
+)
+def test_polish_and_sql_password_syntax_withholds_the_sql(tmp_path: Path, secret: str) -> None:
+    root = tmp_path / "packages"
+    _adapter_node(root, "orders.db:s", _custom_sql(f"SELECT * FROM USERS {secret}"))
+    analysis = _analysis(root)
+    assert "ajne123" not in render_analysis_json(analysis)
+    assert "ajne123" not in render_service_markdown(_service(analysis, "orders.db:s"))
+
+
+def test_columns_are_shown_with_their_table_unless_a_table_is_named_twice(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    sql = "SELECT * FROM EMP e JOIN EMP m ON e.MGR = m.ID JOIN DEPT d ON 1 = 1 WHERE {}"
+    where = "e.ID = ? AND m.ID = ? AND d.ID = ? AND x.ID = ?"
+    _adapter_node(root, "hr.db:q", _custom_sql(sql.format(where), ("a", "b", "c", "d")))
+    config = jdbc_config(_service(_analysis(root), "hr.db:q"))
+    assert config is not None
+    assert [link.meets for link in bind_links(config)] == [
+        "= `e.ID`", "= `m.ID`", "= `DEPT.ID`", "= `x.ID`",
+    ]  # fmt: skip
+
+
+def test_the_statistics_count_how_the_adapters_were_read(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    _adapter_node(root, "orders.db:full", _custom_sql("SELECT a FROM t WHERE x = ?", ("x",)))
+    _adapter_node(root, "orders.db:part", _custom_sql("SELECT a FROM TABLE(f(1)) t"))
+    _adapter_node(root, "orders.db:secret", _custom_sql("SELECT a FROM t WHERE password = 'x'"))
+    wide = _custom_sql("SELECT 1", tuple(f"f{number}" for number in range(130)))
+    _adapter_node(root, "orders.db:wide", wide, "byte")
+    _adapter_node(root, "orders.db:select", _configured("Select", "ORDERS"))
+    folder = root / PACKAGE / "ns" / "orders" / "db"
+    _write_adapter(folder / "unsupported", _unsupported_structure())
+    _write_adapter(folder / "other", "AAAA")
+    report = render_stats(_analysis(root))
+    assert "| `CustomSQL` | 5 | 3 | 1 | 1 | 3 | 1 | 1 |" in report
+    assert "| `Select` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |" in report
+    assert "Not in the table: 1 adapter service(s)" in report
 
 
 # --- callers, Stage 7 and outputs ------------------------------------------------------------
@@ -596,8 +733,8 @@ def test_pages_show_the_configuration_and_the_callers(analysis: AnalysisResult) 
     for heading in ("## Input Signature", "## Called By", "## Processes", "### SQL template"):
         assert heading in page
     assert "Select * from TEST t Where t.id IN (${IN_ARRAY}) AND t.name = ? AND" in page
-    assert "| 1 | `test1` | `java.lang.String` | `VARCHAR` | = `t.name` |" in page
-    assert "| `${IN_ARRAY}` | `IN_ARRAY` | `java.lang.String` | value list for `t.id` |" in page
+    assert "| 1 | `test1` | `java.lang.String` | `VARCHAR` | = `TEST.name` |" in page
+    assert "| `${IN_ARRAY}` | `IN_ARRAY` | `java.lang.String` | value list for `TEST.id` |" in page
     assert "**potential risk**: Potential SQL injection exposure" in page
     assert f"`{CALLER}` (its call): inside LOOP over `/batches`" in page
     caller_page = render_service_markdown(services[CALLER], facts=facts[CALLER])
@@ -615,12 +752,34 @@ def test_tables_written_by_two_adapter_services_are_listed(tmp_path: Path) -> No
     assert "| `S.T` |" in inventory
 
 
+def test_tables_written_by_configured_templates_count_as_writes(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    _adapter_node(root, "orders.db:a", _custom_sql("UPDATE SALES.ORDERS SET x = ?", ("x",)))
+    _adapter_node(root, "orders.db:b", _configured("BatchInsert", "ORDERS"))
+    _adapter_node(root, "orders.db:c", _configured("Select", "ORDERS"))
+    inventory = render_artifact_inventory(_analysis(root))
+    [row] = [line for line in inventory.splitlines() if line.startswith("| `SALES.ORDERS` |")]
+    assert "orders.db:a" in row and "orders.db:b" in row and "orders.db:c" not in row
+
+
+def test_a_table_known_only_at_run_time_is_never_a_named_table(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    _adapter_node(root, "orders.db:a", _custom_sql("INSERT INTO ORDERS_${YEAR} (x) VALUES (1)"))
+    service = _service(_analysis(root), "orders.db:a")
+    facts = compute_service_facts(_analysis(root))["orders.db:a"]
+    assert [effect.object for effect in facts.effects] == [
+        "a table named at run time by `${YEAR}`"
+    ]
+    codes = {finding.code for finding in adapter_findings(service)}
+    assert "statement-known-at-run-time" in codes
+
+
 def test_the_prompt_carries_the_sql_parameters_and_findings(analysis: AnalysisResult) -> None:
     prompt = render_pseudocode(_service(analysis, DYNAMIC), lambda _: None)
     assert "    <<<SQL" in prompt and "    SQL>>>" in prompt
     assert "Select * from TEST t Where t.id IN (${IN_ARRAY})" in prompt
     assert (
-        "bind parameter 1 (`?`): input `test1` (java.lang.String, VARCHAR) -> = `t.name`"
+        "bind parameter 1 (`?`): input `test1` (java.lang.String, VARCHAR) -> = `TEST.name`"
     ) in prompt
     assert "text substitution `${IN_ARRAY}`: input `IN_ARRAY`" in prompt
     assert "[potential risk] Potential SQL injection exposure" in prompt
@@ -677,7 +836,7 @@ def test_describe_explains_the_sql_and_writes_the_steps_itself(
     assert "Select * from TEST t Where t.id IN (${IN_ARRAY})" in provider.prompts[0]
     text = doc_path(tmp_path / "service-docs", PACKAGE, DYNAMIC).read_text(encoding="utf-8")
     assert "Replaces `${IN_ARRAY}` in the SQL text with the text of `IN_ARRAY`" in text
-    assert "Binds `test1` to `?` 1 (= `t.name`), `test2` to `?` 2 (= `t.quantity`)." in text
+    assert "Binds `test1` to `?` 1 (= `TEST.name`), `test2` to `?` 2 (= `TEST.quantity`)." in text
     assert "Returns the statement as run in `SQLStatement`." in text
     assert "cursor" not in text and "deadlock" not in text
     assert "### JDBC configuration" in text
@@ -711,12 +870,81 @@ def test_the_explorer_shows_the_sql_but_never_credentials(
     adapter = json.loads(files[f"services/{identifier}.json"])["adapter"]
     assert adapter["tables"] == ["TEST"] and adapter["operation"] == "DynamicSQL"
     assert adapter["jdbc"]["sql"].startswith("Select * from TEST t Where t.id IN (${IN_ARRAY})")
-    assert [b["column"] for b in adapter["jdbc"]["binds"]] == ["t.name", "t.quantity"]
+    assert [b["column"] for b in adapter["jdbc"]["binds"]] == ["TEST.name", "TEST.quantity"]
     everything = b"".join(files.values()).decode("utf-8")
     for value in CREDENTIAL_VALUES:
         assert value not in everything
     excluded = render_data_files(build_bundle(inputs, ExplorerOptions(sql="excluded")))
     assert "Select * from TEST" not in b"".join(excluded.values()).decode("utf-8")
+
+
+def _explorer(root: Path, sql: SqlShown = "included") -> tuple[dict[str, Any], Any]:
+    """(service name -> its detail file, search.json) of an explorer built from `root`."""
+    inputs = explorer_inputs(_analysis(root), root, load_config(None))
+    files = render_data_files(build_bundle(inputs, ExplorerOptions(sql=sql)))
+    search = json.loads(files["search.json"])
+    details = {
+        item["name"]: json.loads(files[f"services/{item['id']}.json"])
+        for item in search["services"]
+    }
+    return details, search
+
+
+def test_the_explorer_never_calls_a_decoded_adapter_unanalysed(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    partly = "SELECT a FROM TABLE(f(?)) t"
+    _adapter_node(root, "orders.db:sql", _custom_sql(partly, ("x",)))
+    _adapter_node(root, "orders.db:select", _configured("Select", "ORDERS"))
+    _write_adapter(root / PACKAGE / "ns" / "orders" / "db" / "other", "AAAA")
+    details, search = _explorer(root)
+    levels = {s["name"]: s["analysis"] for s in search["services"]}
+    assert levels == {
+        "orders.db:other": "opaque",
+        "orders.db:select": "configuration-part",
+        "orders.db:sql": "configuration",
+    }
+    assert details["orders.db:sql"]["analysis"]["status"] == "configuration"
+    jdbc = details["orders.db:sql"]["adapter"]["jdbc"]
+    assert jdbc["readStatus"] == "partial" and "TABLE(...)" in jdbc["notes"][0]
+    assert [f["kind"] for f in jdbc["keyFindings"]] == ["not-read"]
+
+
+def test_the_explorer_finds_who_writes_a_table(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    _adapter_node(root, "orders.db:a", _custom_sql("UPDATE sales.orders SET x = ?", ("x",)))
+    _adapter_node(root, "orders.db:b", _configured("Select", "ORDERS"))
+    _adapter_node(root, "orders.db:c", _configured("StoredProcedure", "ORDERS"))
+    _adapter_node(root, "orders.db:d", _custom_sql("SELECT 1 FROM ${S}.ORDERS o, T_${Y}, LOG"))
+    details, search = _explorer(root)
+    ids = {s["id"]: s["name"] for s in search["services"]}
+    found = {
+        t["name"]: {ids[u["serviceId"]]: u["access"] for u in t["uses"]} for t in search["tables"]
+    }
+    assert found == {
+        "LOG": {"orders.db:d": "read"},
+        "SALES.ORDERS": {
+            "orders.db:a": "write", "orders.db:b": "read", "orders.db:c": "unknown"
+        },
+    }  # fmt: skip
+    entries = {t["name"]: t["entry"] for t in details["orders.db:d"]["adapter"]["jdbc"]["tables"]}
+    assert entries == {"ORDERS": None, "LOG": "LOG"}
+
+
+def test_the_explorer_shows_values_of_the_sql_only_with_the_sql(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    _adapter_node(root, "orders.db:web", _custom_sql("SELECT 1 FROM t WHERE CHANNEL = 'WEB'"))
+    details, _ = _explorer(root)
+    assert details["orders.db:web"]["adapter"]["jdbc"]["conditions"] == ["CHANNEL = 'WEB'"]
+    details, _ = _explorer(root, sql="excluded")
+    assert details["orders.db:web"]["adapter"]["jdbc"]["conditions"] == []
+    assert "WEB'" not in json.dumps(details)
+
+
+def test_the_explorer_never_exports_what_callers_set_by_mapping(packages: Path) -> None:
+    details, _ = _explorer(packages)
+    texts = json.dumps(details[CUSTOM]["adapter"]["jdbc"]["findings"])
+    assert "(literal, not exported)" in texts
+    assert "other.db:Conn" not in json.dumps(details)
 
 
 def test_the_explorer_withholds_sql_the_analysis_withheld(packages: Path) -> None:
@@ -737,13 +965,15 @@ def test_callers_prompts_carry_the_statement_and_what_feeds_it(analysis: Analysi
     adapters = callee_adapters_lookup(services)
     prompt = render_pseudocode(services[CALLER], lambda _: None, callee_adapters=adapters)
     assert "jdbc: DynamicSQL runs SELECT reading table `TEST`" in prompt
-    assert "bind ?1 (= `t.name`): input `dynamicSQLInput/test1` <- from `/request/name`" in prompt
     assert (
-        "bind ?2 (= `t.quantity`): input `dynamicSQLInput/test2` <- not set in this call's "
+        "bind ?1 (= `TEST.name`): input `dynamicSQLInput/test1` <- from `/request/name`" in prompt
+    )
+    assert (
+        "bind ?2 (= `TEST.quantity`): input `dynamicSQLInput/test2` <- not set in this call's "
         "input map"
     ) in prompt
     assert (
-        "text substitution `${IN_ARRAY}` (value list for `t.id`): input "
+        "text substitution `${IN_ARRAY}` (value list for `TEST.id`): input "
         "`dynamicSQLInput/IN_ARRAY` <- from `/request/serials`"
     ) in prompt
     assert "Select * from TEST t Where t.id IN (${IN_ARRAY})" in prompt
@@ -775,6 +1005,29 @@ def test_a_long_sql_is_fitted_to_the_context_window(tmp_path: Path) -> None:
     assert "<<<SQL" in tight and "SQL>>>" in tight
 
 
+def test_the_sql_of_an_adapter_is_shown_once_and_cut_before_the_mappings(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    sql = "SELECT id FROM t WHERE kind = 'WEB' AND x = ?\n" + "  AND y > 0\n" * 900
+    _adapter_node(root, "orders.db:long", _custom_sql(sql, ("x",)))
+    calls = [invoke("orders.db:long", inputs=[copy(f"/in/f{i}", "/x")]) for i in range(3)]
+    FlowPackage(root, PACKAGE).service("orders.api:get", *calls)
+    services = {s.identity.full_name: s for s in _analysis(root).services}
+    adapters = callee_adapters_lookup(services)
+    caller = services["orders.api:get"]
+
+    roomy, shortened = fit_facts(caller, lambda _: None, {}, 65536, callee_adapters=adapters)
+    assert not shortened and roomy.count("<<<SQL") == 1 and roomy.count("AND y > 0") == 900
+    assert roomy.count("SQL: as shown under the first call") == 2
+    tight, shortened = fit_facts(caller, lambda _: None, {}, 4096, callee_adapters=adapters)
+    assert shortened and tight.count("AND y > 0") < 900
+    for number in range(3):
+        assert f"copy /in/f{number} -> /x" in tight
+    bare = render_pseudocode(
+        caller, lambda _: None, callee_adapters=adapters, detail=MINIMAL_DETAIL
+    )
+    assert "SQL: as shown" not in bare and "fixed in the SQL: kind = 'WEB'" in bare
+
+
 def test_a_changed_where_clause_changes_the_callers_facts_hash(tmp_path: Path) -> None:
     root = tmp_path / "packages"
     _adapter_node(root, "orders.db:read", _custom_sql("SELECT * FROM a WHERE x = ?", ("x",)))
@@ -793,7 +1046,9 @@ def test_package_overviews_list_each_adapter_statement(analysis: AnalysisResult)
     text = package_facts_text(summary)
     assert "JDBC adapter statements (from their SQL templates):" in text
     assert (
-        f"  {DYNAMIC} (DynamicSQL): SELECT reading table `TEST`; binds `t.name`, "
-        "`t.quantity`; substitutes `${IN_ARRAY}`"
+        f"  {DYNAMIC} (DynamicSQL): SELECT reading table `TEST`; binds `TEST.name`, "
+        "`TEST.quantity`; substitutes `${IN_ARRAY}`"
     ) in text
-    assert f"  {CUSTOM} (CustomSQL): SELECT reading table `TEST`; binds `t.name`, `t.desc`" in text
+    assert (
+        f"  {CUSTOM} (CustomSQL): SELECT reading table `TEST`; binds `TEST.name`, `TEST.desc`"
+    ) in text

@@ -1,17 +1,20 @@
-import type { SearchIndex, SearchPackage, SearchService } from "../contract";
+import type { SearchIndex, SearchPackage, SearchService, SearchTable } from "../contract";
 
 /**
- * Ranked search over service and package names, namespaces and purpose lines.
+ * Ranked search over service, package and table names, namespaces and purpose lines.
  *
  * Every query word must match. A word scores by how it matches, best first: the whole
  * name, the service's short name, a name prefix, the start of a namespace segment or of a
  * camelCase word, anywhere in the name, the package name, the start of a word in the purpose
  * line. Ties go to the shorter name, then alphabetical order, so results are deterministic.
+ * Services come first, then tables, then packages; a table named exactly as the query comes
+ * before services that only contain it.
  */
 
 export type SearchHit =
   | { readonly type: "service"; readonly score: number; readonly item: SearchService }
-  | { readonly type: "package"; readonly score: number; readonly item: SearchPackage };
+  | { readonly type: "package"; readonly score: number; readonly item: SearchPackage }
+  | { readonly type: "table"; readonly score: number; readonly item: SearchTable };
 
 interface Entry {
   readonly hit: Omit<SearchHit, "score">;
@@ -25,8 +28,14 @@ interface Entry {
 }
 
 export interface Searcher {
-  query(text: string, limits?: { services?: number; packages?: number }): SearchHit[];
+  query(
+    text: string,
+    limits?: { services?: number; packages?: number; tables?: number },
+  ): SearchHit[];
 }
+
+/** The lowest score of a word that is a whole name, not a part of one. */
+const EXACT = 900;
 
 const SEPARATORS = /[.:_\s/-]+/;
 const CAMEL_BOUNDARY = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/;
@@ -115,14 +124,22 @@ export function createSearcher(index: SearchIndex): Searcher {
       packageName: "",
       purposeWords: purposeWords(item.purpose),
     })),
+    ...index.tables.map((item) => ({
+      hit: { type: "table" as const, item },
+      id: item.name,
+      name: item.name.toLowerCase(),
+      shortName: item.name.slice(item.name.lastIndexOf(".") + 1).toLowerCase(),
+      words: nameWords(item.name),
+      packageName: "",
+      purposeWords: [],
+    })),
   ];
 
   return {
     query(text, limits = {}) {
       const words = text.toLowerCase().split(/\s+/).filter(Boolean);
       if (words.length === 0) return [];
-      const services: Match[] = [];
-      const packages: Match[] = [];
+      const found = { service: [] as Match[], package: [] as Match[], table: [] as Match[] };
       for (const entry of entries) {
         let total = 0;
         for (const word of words) {
@@ -134,9 +151,18 @@ export function createSearcher(index: SearchIndex): Searcher {
           total += score;
         }
         if (total === 0) continue;
-        (entry.hit.type === "service" ? services : packages).push({ entry, score: total });
+        found[entry.hit.type].push({ entry, score: total });
       }
-      return [...top(services, limits.services ?? 20), ...top(packages, limits.packages ?? 6)];
+      const services = top(found.service, limits.services ?? 20);
+      const tables = top(found.table, limits.tables ?? 6);
+      const exact = EXACT * words.length;
+      const named = (services[0]?.score ?? 0) < exact ? tables.filter((t) => t.score >= exact) : [];
+      return [
+        ...named,
+        ...services,
+        ...tables.filter((hit) => !named.includes(hit)),
+        ...top(found.package, limits.packages ?? 6),
+      ];
     },
   };
 }

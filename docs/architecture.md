@@ -349,7 +349,14 @@ services:
   `partial` (the M12 token reader was used because the structure is not supported).
 - `sql_analysis.py` reads the SQL template at analysis time into `SqlAnalysis` (statement,
   tables with access, binds, substitutions, clauses, notes); only identifiers are stored.
-- `jdbc_facts.py` derives findings and caller uses on demand (never stored); `effects.py`
+  `fixed_conditions` reads the comparisons with a value written in the SQL on demand, only
+  where the SQL text itself is shown; they are never stored. `SQL_ANALYSIS_VERSION` and
+  `adapters.ADAPTER_READING_VERSION` are part of the analysis cache key: raise them with every
+  change to what is read. `tests/unit/test_sql_against_sqlglot.py` compares the reading with
+  `sqlglot`, a development dependency only.
+- `jdbc_facts.py` derives findings and caller uses on demand (never stored). It is the one
+  place that joins the parallel arrays with the SQL reading (`bind_links`,
+  `substitution_links`) and says which tables a service uses (`table_uses`); `effects.py`
   turns the SQL tables into data effects that callers inherit, and `ServiceFacts.database_calls`
   carries the direct adapter calls into prompts and the facts hash;
   `render/jdbc_markdown.py` renders the adapter page section and the description facts block.

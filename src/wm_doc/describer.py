@@ -62,6 +62,7 @@ from wm_doc.ir import (
     ServiceType,
     SignatureField,
 )
+from wm_doc.jdbc_facts import bind_links, substitution_links
 from wm_doc.ollama_provider import (
     HTTP_TIMEOUT_SECONDS,
     TEMPERATURE,
@@ -1288,28 +1289,19 @@ def opaque_steps(service: FlowService) -> tuple[str, ...]:
     config = service.adapter.jdbc
     if config is None or not config.supported:
         return tuple(steps)
-    analysis = config.sql_analysis
-    binds = analysis.binds if analysis is not None else []
-    placeholders = {item.name: item for item in analysis.placeholders} if analysis else {}
-    for variable in config.variables:
-        where = placeholders.get(variable.name)
-        target = f" ({', '.join(where.contexts)}" + (
-            f" for `{where.column}`)" if where.column else ")"
-        ) if where is not None else ""
+    for item in substitution_links(config):
+        stands = f" ({item.stands})" if item.stands else ""
         steps.append(
-            f"Replaces `${{{variable.name}}}` in the SQL text with the text of "
-            f"`{variable.field or variable.name}`{target}."
+            f"Replaces `${{{item.name}}}` in the SQL text with the text of "
+            f"`{item.field or item.name}`{stands}."
         )
     bound = []
-    for item in config.inputs:
-        bind = binds[item.position - 1] if item.position <= len(binds) else None
-        compared = (
-            f" ({bind.operator} `{bind.column}`)" if bind is not None and bind.column else ""
-        )
-        bound.append(f"`{item.field or '?'}` to `?` {item.position}{compared}")
+    for link in bind_links(config):
+        meets = f" ({link.meets})" if link.meets else ""
+        bound.append(f"`{link.field or '?'}` to `?` {link.position}{meets}")
     if bound:
         steps.append("Binds " + ", ".join(bound) + ".")
-    results = [f"`{item.result_field}`" for item in config.outputs if item.result_field]
+    results = [f"`{output.result_field}`" for output in config.outputs if output.result_field]
     if results:
         steps.append("Returns the rows in " + ", ".join(results) + ".")
     if config.sql_output_field:

@@ -15,8 +15,9 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 
+from wm_doc.adapters import SERVICE_TYPE
 from wm_doc.builtins import builtin_effect, is_builtin_name
-from wm_doc.ir import AnalysisResult, FlowService, ServiceType
+from wm_doc.ir import AdapterDecoding, AnalysisResult, FlowService, ServiceType, TextDisclosure
 from wm_doc.pseudocode import render_pseudocode
 from wm_doc.render.artifact_markdown import artifact_kind
 
@@ -67,6 +68,7 @@ def render_stats(analysis: AnalysisResult) -> str:
             "",
         ]
     lines += _opaque_section(services)
+    lines += _adapter_section(services)
     lines += _artifact_section(analysis)
     lines += _unsupported_flow_section(services)
     lines += _uncatalogued_platform_section(services)
@@ -87,6 +89,59 @@ def _opaque_section(services: list[FlowService]) -> list[str]:
         return [*lines, "None.", ""]
     lines += ["| svc_type | Count |", "| --- | ---: |"]
     lines += [f"| `{name}` | {count} |" for name, count in counts.most_common()]
+    return [*lines, ""]
+
+
+def _adapter_section(services: list[FlowService]) -> list[str]:
+    """How well the JDBC adapter services were read, per template (what to support next)."""
+    columns = ("services", "decoded", "unconfirmed", "partial", "sql read", "sql in part", "hidden")
+    counts: dict[str, Counter[str]] = defaultdict(Counter)
+    others = 0
+    for service in services:
+        details = service.adapter
+        if details is None:
+            others += service.source_service_type == SERVICE_TYPE
+            continue
+        row = counts[details.operation or "<not determined>"]
+        row["services"] += 1
+        if details.decoding is AdapterDecoding.DECODED:
+            row["unconfirmed" if details.decode_hypotheses else "decoded"] += 1
+        else:
+            row["partial"] += 1
+        jdbc = details.jdbc
+        if jdbc is None or jdbc.sql_analysis is None:
+            continue
+        row["sql read" if jdbc.sql_analysis.status == "analysed" else "sql in part"] += 1
+        if jdbc.sql is not None and jdbc.sql.disclosure is not TextDisclosure.INCLUDED:
+            row["hidden"] += 1
+    lines = ["## JDBC adapter services by template", ""]
+    if others:
+        lines += [
+            f"Not in the table: {others} adapter service(s) of another adapter type or with a "
+            "configuration that cannot be read.",
+            "",
+        ]
+    if not counts:
+        return [*lines, "None.", ""]
+    lines += [
+        (
+            "Unconfirmed: decoded with a reading of the binary form that no sample has confirmed "
+            "yet. Partial: only the identity, connection and tables were read. SQL is read for "
+            "DynamicSQL and CustomSQL only; the other templates show which one is worth "
+            "supporting next."
+        ),
+        "",
+        (
+            "| Template | Services | Decoded | Unconfirmed | Partial | SQL read | "
+            "SQL read in part | SQL text withheld |"
+        ),
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    ranked = sorted(counts.items(), key=lambda item: (-item[1]["services"], item[0].casefold()))
+    lines += [
+        f"| `{name}` | " + " | ".join(str(row[column]) for column in columns) + " |"
+        for name, row in ranked
+    ]
     return [*lines, ""]
 
 

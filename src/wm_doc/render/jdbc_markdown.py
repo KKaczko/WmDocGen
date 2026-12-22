@@ -1,4 +1,4 @@
-"""Markdown for a decoded JDBC adapter service: SQL, parameters, objects and findings.
+"""Markdown for a decoded JDBC adapter service: findings, SQL, parameters and objects.
 
 Used by the service page under `## Adapter Configuration` and by the facts block of
 description files. The SQL template is shown as the free-text policy allows (the secret
@@ -9,9 +9,10 @@ text substitutions and `$connectionName`.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
-from wm_doc.adapters import operation_phrase
+from wm_doc.adapters import operation_phrase, statement_label
 from wm_doc.effects import call_inputs
 from wm_doc.ir import FlowService, JdbcServiceConfig, TextDisclosure
 from wm_doc.jdbc_facts import (
@@ -20,8 +21,20 @@ from wm_doc.jdbc_facts import (
     JdbcFinding,
     adapter_findings,
     adapter_uses,
+    bind_links,
+    key_findings,
+    shown_conditions,
+    statement_shape,
+    substitution_links,
     use_findings,
 )
+
+
+def render_key_findings(service: FlowService, callers: Iterable[FlowService] = ()) -> str:
+    """What a reader of an adapter service page should check first; "" when there is nothing."""
+    uses, _ = adapter_uses(service, callers, call_inputs)
+    found = key_findings(adapter_findings(service) + use_findings(uses))
+    return "\n".join(f"- **{KIND_LABELS[item.kind]}**: {item.text}" for item in found)
 
 
 def render_jdbc_section(service: FlowService, callers: Iterable[FlowService] = ()) -> str:
@@ -40,15 +53,15 @@ def render_jdbc_section(service: FlowService, callers: Iterable[FlowService] = (
                 + ".",
             ]
         )
-    lines = ["", "### SQL template", ""]
+    uses, hidden = adapter_uses(service, callers, call_inputs)
+    lines = ["", "### Findings", ""]
+    lines += _finding_lines(adapter_findings(service) + use_findings(uses))
+    lines += ["", "### SQL template", ""]
     lines += _sql_lines(config)
     lines += _statement_lines(service)
     lines += _parameter_lines(config)
     lines += _output_lines(config)
     lines += _settings_lines(config)
-    uses, hidden = adapter_uses(service, callers, call_inputs)
-    lines += ["", "### Findings", ""]
-    lines += _finding_lines(adapter_findings(service) + use_findings(uses))
     lines += _caller_lines(uses, hidden)
     if config.uninterpreted:
         lines += [
@@ -68,6 +81,12 @@ def _fence(text: str) -> str:
         run = run + 1 if char == "`" else 0
         longest = max(longest, run)
     return "`" * max(3, longest + 1)
+
+
+def _code(text: str) -> str:
+    """`text` as a code span, whatever it holds."""
+    ticks = "`" * (max((len(run) for run in re.findall("`+", text)), default=0) + 1)
+    return f"{ticks} {text} {ticks}" if "`" in text else f"`{text}`"
 
 
 def _sql_lines(config: JdbcServiceConfig) -> list[str]:
@@ -102,7 +121,7 @@ def _statement_lines(service: FlowService) -> list[str]:
         "",
         "### Database operations",
         "",
-        f"Statement: `{analysis.statement}` ({operation_phrase(details)}); "
+        f"Statement: {statement_label(analysis.statement)} ({operation_phrase(details)}); "
         f"{_STATUS[analysis.status]} by wm-doc, never executed.",
         "",
     ]
@@ -117,22 +136,15 @@ def _statement_lines(service: FlowService) -> list[str]:
         lines.append("No table or view is named in the SQL.")
     if analysis.procedure:
         lines += ["", f"Calls procedure `{analysis.procedure}`."]
-    shape = [
-        f"WHERE: {'yes' if analysis.where else 'no'}",
-        f"ORDER BY: {analysis.order_by or 'none'}",
-        "pagination: " + (", ".join(analysis.pagination) or "none"),
-    ]
-    if analysis.joins:
-        shape.append(f"joins: {analysis.joins}")
-    if analysis.subqueries:
-        shape.append(f"subqueries: {analysis.subqueries}")
-    if analysis.ctes:
-        shape.append("CTEs: " + ", ".join(f"`{name}`" for name in analysis.ctes))
-    if analysis.group_by:
-        shape.append("GROUP BY: yes")
-    if analysis.set_operations:
-        shape.append("set operations: " + ", ".join(analysis.set_operations))
-    lines += ["", "; ".join(shape) + "."]
+    lines += ["", "; ".join(statement_shape(analysis)) + "."]
+    conditions = shown_conditions(details.jdbc)
+    if conditions:
+        lines += [
+            "",
+            "Values written in the SQL (how they combine, AND, OR or NOT, is in its text):",
+            "",
+            *(f"- {_code(condition)}" for condition in conditions),
+        ]
     if analysis.notes:
         lines += ["", "Notes: " + "; ".join(analysis.notes) + "."]
     return lines
@@ -158,26 +170,14 @@ def _parameter_lines(config: JdbcServiceConfig) -> list[str]:
             "| # | Input field | Java type | JDBC type | In the SQL |",
             "| ---: | --- | --- | --- | --- |",
         ]
-        for item in config.inputs:
-            bind = (
-                analysis.binds[item.position - 1]
-                if analysis is not None and item.position <= len(analysis.binds)
-                else None
-            )
-            if bind is None:
-                where = "no matching `?`" if analysis is not None else "-"
-            elif bind.column:
-                where = f"{bind.operator or ''} `{bind.column}`".strip()
-            else:
-                where = bind.role if bind.role != "value" else "-"
+        for link in bind_links(config):
+            unmatched = analysis is not None and not link.matched
+            where = "no matching `?`" if unmatched else link.meets or "-"
             lines.append(
-                f"| {item.position} | `{item.field or '-'}` | `{item.field_type or '-'}` | "
-                f"`{item.jdbc_type or '-'}` | {where} |"
+                f"| {link.position} | `{link.field or '-'}` | `{link.field_type or '-'}` | "
+                f"`{link.jdbc_type or '-'}` | {where} |"
             )
     if config.variables:
-        placeholders = (
-            {item.name: item for item in analysis.placeholders} if analysis is not None else {}
-        )
         lines += [
             "",
             "### Text substitutions",
@@ -185,17 +185,11 @@ def _parameter_lines(config: JdbcServiceConfig) -> list[str]:
             "| Variable | Input field | Java type | Where it stands |",
             "| --- | --- | --- | --- |",
         ]
-        for variable in config.variables:
-            found = placeholders.get(variable.name)
-            where = (
-                ", ".join(found.contexts) + (f" for `{found.column}`" if found.column else "")
-                if found is not None
-                else "not in the SQL"
-            )
-            lines.append(
-                f"| `${{{variable.name}}}` | `{variable.field or '-'}` | "
-                f"`{variable.field_type or '-'}` | {where} |"
-            )
+        lines += [
+            f"| `${{{item.name}}}` | `{item.field or '-'}` | `{item.field_type or '-'}` | "
+            f"{item.stands or 'not in the SQL'} |"
+            for item in substitution_links(config)
+        ]
     return lines
 
 
