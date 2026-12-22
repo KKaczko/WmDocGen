@@ -28,7 +28,7 @@ test("search, open a service, follow a call and come back", async ({ page, baseU
 
   // 1. "/" focuses the search; the service is the first result.
   await page.keyboard.press("/");
-  const search = page.getByRole("combobox", { name: "Search services and packages" });
+  const search = page.getByRole("combobox", { name: "Search services, packages and tables" });
   await expect(search).toBeFocused();
   await search.fill("createOrd");
   const options = page.getByRole("option");
@@ -55,14 +55,14 @@ test("search, open a service, follow a call and come back", async ({ page, baseU
     page.getByRole("region", { name: "Called by" }).getByText("orders.rest.order:_post"),
   ).toBeVisible();
 
-  // 4. Follow the adapter call: an opaque service, said plainly.
+  // 4. Follow the adapter call: its configuration was read in part, said plainly.
   await page
     .getByRole("region", { name: "Calls" })
     .getByRole("link", { name: "orders.db:insertOrder" })
     .click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("insertOrder");
-  await expect(page.getByText("JDBC adapter service")).toBeVisible();
-  await expect(page.getByText("Not analysed (opaque)").first()).toBeVisible();
+  await expect(page.getByText("JDBC adapter service", { exact: true })).toBeVisible();
+  await expect(page.getByText("Configuration read in part").first()).toBeVisible();
 
   // 5. Back returns to the caller.
   await page.goBack();

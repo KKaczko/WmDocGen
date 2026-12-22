@@ -27,7 +27,8 @@ export function HomePage() {
         Integration Server overview
       </h1>
       <p className="lead">
-        Search for a service or package above (press <kbd>/</kbd>), or open a package below.
+        Search for a service, package or database table above (press <kbd>/</kbd>), or open a
+        package below.
       </p>
       <dl className="counts">
         <div>
@@ -69,8 +70,15 @@ export function HomePage() {
                 <strong>{coverage.analysis.partial}</strong> partly analysed
               </li>
               <li>
-                <strong>{coverage.analysis.opaque}</strong> not analysed (adapter and other
-                services)
+                <strong>{coverage.analysis.configuration}</strong> JDBC adapter services with a
+                decoded configuration
+              </li>
+              <li>
+                <strong>{coverage.analysis["configuration-part"]}</strong> JDBC adapter services
+                read in part (template, connection, tables)
+              </li>
+              <li>
+                <strong>{coverage.analysis.opaque}</strong> not analysed (other service types)
               </li>
             </ul>
           </div>
@@ -169,7 +177,13 @@ function PackagesTable({ packages }: { packages: readonly SearchPackage[] }) {
 }
 
 function tally(services: readonly SearchService[]) {
-  const analysis = { full: 0, partial: 0, opaque: 0 };
+  const analysis = {
+    full: 0,
+    partial: 0,
+    configuration: 0,
+    "configuration-part": 0,
+    opaque: 0,
+  };
   const descriptions = { approved: 0, stale: 0, draft: 0, edited: 0, none: 0 };
   for (const service of services) {
     analysis[service.analysis] += 1;

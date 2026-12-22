@@ -74,8 +74,11 @@ def render_documentation_index(
             "",
             (
                 "Process membership is generated from declared entrypoints and static service "
-                "dependency evidence. The tool does not infer business meaning, runtime order, "
-                "JDBC/UM/JMS resources, trigger behavior, scheduler behavior, or deep Java effects."
+                "dependency evidence. JDBC adapter services and connections and messaging "
+                "triggers are read from their configuration only: nothing is executed and no "
+                "database, broker or server is contacted. The tool does not infer business "
+                "meaning, runtime order, scheduler behavior, or deep Java effects. See "
+                "[LIMITATIONS.md](LIMITATIONS.md)."
             ),
             "",
         ]
@@ -93,8 +96,18 @@ opaque service common metadata, and user-declared process catalog evidence with 
 free-text disclosure policies. It does not resolve mapped paths against document schemas,
 evaluate branch conditions, simulate loops or runtime state, infer dynamic Java invocation
 targets, promote nested Java executable bodies without a callback/control-flow model, execute
-Java code, compile Java source, connect to Integration Server, or parse JDBC, trigger,
-scheduler, messaging, BPM process-model, or database-resource semantics.
+Java code, compile Java source, connect to Integration Server or a database, or parse
+scheduler or BPM process-model semantics.
+
+JDBC adapter services are read from their configuration. For `DynamicSQL` and `CustomSQL`
+services that is the SQL statement, its parameters, substitutions and results; the SQL is read
+as text, never executed or checked against a database, and what the tool did not understand is
+marked "not read by wm-doc". Of the other templates (`Select`, `Insert`, `Update`, ...) only the
+template, the connection and the configured tables are known. A configuration that uses a binary
+form no sample has confirmed is marked as an unconfirmed reading. Of a connection, only the
+database product, database name and transaction type are read, never the server, user or
+password. Of a trigger, the kind, the destinations or document types it listens to and the
+services it calls are read; filters, execution users and processing settings are not.
 
 Service summaries are synthesised deterministically from the signature, the ordered call
 occurrences and the platform effect catalog. They restate analysed facts and never infer

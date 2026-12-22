@@ -126,7 +126,7 @@ def test_calls_carry_their_status_kind_and_note(built: dict[str, bytes]) -> None
 
     assert calls["orders.db:insertOrder"]["status"] == "resolved"
     assert calls["orders.db:insertOrder"]["targetKind"] == "adapter"
-    assert calls["orders.db:insertOrder"]["targetAnalysis"] == "opaque"
+    assert calls["orders.db:insertOrder"]["targetAnalysis"] == "configuration-part"
     assert ID_RE.match(calls["orders.db:insertOrder"]["targetId"])
     assert calls["pub.client:http"]["status"] == "platform"
     assert calls["pub.client:http"]["note"]

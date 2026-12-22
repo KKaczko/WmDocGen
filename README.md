@@ -35,6 +35,36 @@ uv run wm-doc --help
 Graphviz (`dot`) is optional and only needed for `--render-graphs`. An Ollama server is needed
 only for `describe` and `overview`.
 
+## Short commands with `make`
+
+The `Makefile` wraps the commands of this page, with your paths, model and options read from a
+`.env` file, so they need not be typed each time. On Windows install GNU Make once and open a
+new terminal:
+
+```powershell
+winget install ezwinports.make
+```
+
+Then create `.env`, fill in at least `PACKAGES` and `MODEL`, and list the commands:
+
+```powershell
+make env
+make
+```
+
+```powershell
+make stats
+make describe PACKAGE=OrdersCore
+make approve SERVICE=orders.api:createOrder
+make explorer
+```
+
+A value on the command line replaces the one in `.env` for that command, and `ARGS` adds any
+other option: `make describe PACKAGE=OrdersCore DETAIL=thorough ARGS="--redo-drafts"`. Every
+command is printed before it runs. `make approve` takes only names typed with it, never the
+`PACKAGE` of `.env`. Git ignores `.env` and `service-docs/`; `.env.example` documents every
+setting.
+
 ## Documenting a server, step by step
 
 Point the commands at the server's `packages` directory, or a copy of it.
@@ -209,6 +239,12 @@ the package or server facts the draft was written from.
   `unverified_flow` in the front matter and a notice at the top); it is asked again on the
   next run until it passes, and approving it removes the marks. Answers that fail the
   disclosure scan are never kept.
+- Names are checked on the whole answer. Only then is each field cut to its cap from
+  `describe.fieldLimits` in the `--config` file (Purpose and Usage 400 characters, What it
+  does to data 900, Error handling 300, a step 200, a detailed-flow item and the Designer
+  comment 600). A cut ends at a sentence or a word, never inside a name. Set a field to
+  `null` to keep it whole, or `fieldLimits: off` to keep every field whole; see
+  `examples/wm-doc.yml`. These settings never invalidate the cached analysis.
 - Description files written before decision-aware describe have no `facts_basis` key: their
   hash covers the pseudo-code facts only, so they stay approved. After the next `describe`
   run their facts marker also carries the current hash (`next=...`); once you have checked
@@ -232,14 +268,14 @@ Everything below is read from package files. Each "data and systems" row says ho
 | Error handling | TRY/CATCH, try/catch sequences, REPEAT on failure, EXIT with failure, `pub.flow:getLastError` (FLOW only; Java and opaque services say "not analysed") |
 | Platform service calls | the platform catalog (shipped, plus `--platform-services`): a one-line description and an effect family |
 | Published documents, HTTP/REST/SOAP endpoints, LDAP entries, JMS destinations, files, FTP/SFTP, email, storage | the documented input field of the platform service, when the FLOW sets it as a literal or maps it from the pipeline |
-| JDBC adapter services | operation template, tables and connection, decoded from the service's configuration; the connection's database product, database name and transaction type. Server, port, user, password, URL and SQL are never read |
+| JDBC adapter services | operation template, tables and connection, decoded from the service's binary configuration; the connection's database product, database name and transaction type. For DynamicSQL and CustomSQL also the SQL template (free-text policy), bind parameters, text substitutions, result fields, settings, the tables the SQL reads and writes, and findings (see "JDBC adapter services" below). Server, port, user, password, URL and the credential override settings are never read |
 | Other opaque services | name, signature, and connections their `node.ndf` names |
 | Entry points | triggers (JMS or webMethods messaging, with their queues, topics, JMS alias and subscribed documents, and the JDBC adapter notification that publishes a subscribed document), REST/SOAP descriptors and other artifacts whose `node.ndf` contains a service's exact name; legacy REST v1 handlers (`_get`, `_post`, ... at `/rest/<namespace as path>`); `processes.yml`; callers that nothing calls |
 | External systems | `external-systems.yml` namespace patterns |
 | Developer comments | `<COMMENT>` text in `flow.xml` (used in prompts, subject to the free-text policy) |
 
-Not interpreted: SQL text, trigger filters and message selectors, other adapter types'
-configuration, REST v2 resource paths, scheduler entries, and Java control flow.
+Not interpreted: the SQL of JDBC templates other than DynamicSQL and CustomSQL, trigger
+filters and message selectors, other adapter types' configuration, REST v2 resource paths, scheduler entries, and Java control flow.
 `wm-doc probe-shapes` prints the key layout of such artifacts (key names and counts, no values)
 so these can be added later from real shapes.
 
@@ -294,7 +330,62 @@ says so on every page. Details: `docs/explorer.md`.
 - A server token is read from an environment variable (`--api-key-env`), never from a flag, and
   is only sent over https or to a loopback address.
 
+## JDBC adapter services
+
+wm-doc decodes the binary configuration of JDBC adapter services (`IRTNODE_PROPERTY` in
+`node.ndf`) itself, offline: no Integration Server, database, Java or webMethods library is
+needed, and no SQL is ever run. The format and its limits are in
+`docs/idata-binary-format.md`. For **DynamicSQL** and **CustomSQL** services (the templates
+checked on real IS 10.15 samples) the service page shows, under Adapter Configuration:
+
+- the SQL template exactly as configured (subject to the free-text policy; secret-looking SQL
+  is withheld), the statement type and the tables and views it reads or writes;
+- each bind parameter (`?`) with its input field, Java and JDBC type and the column it is
+  compared with, named by its table (`ORDERS.STATUS`, not the alias `o.STATUS`); each
+  DynamicSQL substitution (`${name}`) with its input and where it stands;
+- the values written in the SQL itself (`CHANNEL = 'WEB'`), shown only where the SQL is;
+- result fields, the technical `SQLStatement` output, maximum rows and query timeout;
+- findings marked **fact**, **inferred**, **potential risk**, **unknown at run time** or **not
+  read by wm-doc** (a limit of the tool, not of the service): text substitutions (a potential
+  SQL injection exposure, never a confirmed one), bind-count mismatches, signature inputs the
+  SQL does not use, pagination without ORDER BY, unbounded SELECTs, an e-mail address or a
+  PESEL number written in the SQL, runtime connection and credential overrides, calls inside a
+  LOOP (possible N+1), and what each direct caller's input map passes into substitutions and
+  `$connectionName`. The most important ones also stand at the top of the page, under
+  "Worth Checking".
+
+The SQL reader is not a full SQL parser. It says what it could not follow, and then marks the
+reading `partial` instead of guessing.
+
+Callers list the adapter's tables under "Data and systems touched" with the call chain, and
+the direct adapter calls under "JDBC adapter calls". `artifacts.md` lists every JDBC adapter
+service with its tables and decoding status, and the tables written by more than one adapter
+service, configured `Insert`, `Update`, `Delete` and batch templates included. `wm-doc stats`
+counts the adapter services per template and how many were decoded. Other templates (Select,
+Insert, ...) keep the operation, connection and configured tables. SQL templates of any length are read as Integration Server writes them (up to 255
+characters with a one-byte length, longer ones with the long string tag `0x84`; confirmed on
+IS exports). Array counts and reference indexes of 128 or more (a service with more than about
+6 result columns can reach such an index) are read by hypothesis, accepted only when the readings of the bytes agree, and marked
+`ADAPTER_LONG_ENCODING_UNCONFIRMED` with an "Unconfirmed reading" note so you can check them
+against IS (`scripts/decode_adapter.py`, `docs/idata-binary-format.md`). A value the
+decoder still cannot read keeps the identity fields and gets the finding
+`ADAPTER_CONFIGURATION_PARTIALLY_DECODED`. `describe` gives the model the SQL, fitted to
+`--num-ctx`, so it can explain the business rules it implements (the tool writes the steps);
+the prompts of direct callers show the statement, which of their fields feeds each bind
+parameter and substitution, and the SQL (once per adapter, shortened before the mappings of
+the caller are); package overviews list one statement line per
+adapter. The Explorer shows the SQL as plain text with its parameters and findings
+(`explorer build --sql exclude` leaves the SQL text and the values written in it out), and
+finds tables: search for `ORDERS` to see which adapter services write it and which read it.
+
 ## Output reference
+
+**`analysis.v13`.** JDBC adapter services carry `adapter.decoding` (`decoded` or `partial`) and,
+for decoded services, `adapter.jdbc`: the normalized configuration and the SQL reading. What
+changes once after the upgrade: the analysis cache is rebuilt; the facts hash of decoded
+DynamicSQL/CustomSQL services and of the FLOW services that call them (their data effects now
+name the SQL tables) changes, so their approved descriptions show "approved, facts changed"
+and their drafts are written again on the next `describe`. Other services are not affected.
 
 **`analysis.v12`.** BRANCH case labels keep their kind (`$null`, blank, a `/pattern/`, other
 text) and label expressions the fields they test, even when the free-text policy withholds the
@@ -305,7 +396,8 @@ modes, the facts hash of FLOW services with withheld case labels, EXIT labels or
 messages; in `include` mode, only that of services whose EXIT label or failure message looks
 secret-like (now withheld). Their approved descriptions then show "approved, facts changed".
 
-**Secret guard `secret-guard.v2`.** The guard now also knows `pwd`, `passwd`, `apikey`,
+**Secret guard `secret-guard.v3`.** The guard now also knows the Polish `haslo` / `hasło` in
+its forms and SQL `IDENTIFIED BY <password>`. Since v2 it knows `pwd`, `passwd`, `apikey`,
 `accesskey`, `authorization` and `bearer` in any spelling, and checks literal values by their
 shape. What changes once after the upgrade: literals and free text that now look secret-like
 are withheld (also in `include` mode), the analysis cache is rebuilt, and the facts hash of
@@ -313,7 +405,7 @@ the services concerned changes ("approved, facts changed"). An `analysis.json` o
 cache written by an earlier version may still hold such values: run `analyze` again and
 delete old copies.
 
-`wm-doc analyze` writes `analysis.json` (schema `analysis.v12`; each fact is stored once, on
+`wm-doc analyze` writes `analysis.json` (schema `analysis.v13`; each fact is stored once, on
 the service, package or document it belongs to), `index.md`, `LIMITATIONS.md`,
 `entrypoints.md`, `artifacts.md`, `platform-services.md` (platform services the code calls,
 with their descriptions and callers), `packages/*.md`, `services/*.md`, `documents/*.md`,

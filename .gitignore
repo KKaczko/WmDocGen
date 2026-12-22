@@ -17,3 +17,7 @@ explorer-ui/node_modules/
 explorer-ui/test-results/
 explorer-ui/playwright-report/
 explorer-ui/.e2e/
+
+# Local settings (.env.example is the template) and descriptions of your own packages
+.env
+/service-docs/

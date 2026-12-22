@@ -12,6 +12,7 @@ import { Layout } from "../ui/Layout";
 import { NotFoundPage } from "../ui/NotFoundPage";
 import { PackagePage } from "../ui/PackagePage";
 import { ServicePage } from "../ui/ServicePage";
+import { TablePage } from "../ui/TablePage";
 
 // Hash routes work on any static server: no server-side fallback is needed.
 const router = createHashRouter([
@@ -22,6 +23,7 @@ const router = createHashRouter([
       { index: true, element: <HomePage /> },
       { path: "s/:name", element: <ServicePage /> },
       { path: "p/:name", element: <PackagePage /> },
+      { path: "t/:name", element: <TablePage /> },
       { path: "*", element: <NotFoundPage /> },
     ],
   },

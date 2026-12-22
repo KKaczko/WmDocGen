@@ -9,7 +9,9 @@ test("the first journey, end to end", async ({ page }) => {
   await page.goto("/");
   await expect(heading(page)).toHaveText("Integration Server overview");
   await page.keyboard.press("/");
-  await page.getByRole("combobox", { name: "Search services and packages" }).fill("createOrd");
+  await page
+    .getByRole("combobox", { name: "Search services, packages and tables" })
+    .fill("createOrd");
   await expect(page.getByRole("option").first()).toContainText("orders.api:createOrder");
 
   // 2. Open it: what it does, its signature and calls.
@@ -69,7 +71,7 @@ test("the overview lists packages, sorts them and opens one", async ({ page }) =
 test("search opens a package page", async ({ page }) => {
   await page.goto("/");
   await expect(heading(page)).toBeVisible();
-  const search = page.getByRole("combobox", { name: "Search services and packages" });
+  const search = page.getByRole("combobox", { name: "Search services, packages and tables" });
   await search.fill("CustomerApi");
   await page.getByRole("option", { name: /^CustomerApi/ }).click();
   await expect(heading(page)).toHaveText("CustomerApi");

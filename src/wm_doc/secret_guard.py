@@ -18,8 +18,12 @@ provider diagnostics are redacted with it. One vocabulary, three rules:
 
 Values are also checked by shape (`secret_value_label`, `redact_secrets`): a secret-like
 `key=value` pair, an Authorization header or bearer token, HTTP Basic credentials, a JSON Web
-Token, a PEM or PGP private key, and a URL with a user name and password. Every pattern runs
-in linear time, so long literals (Base64 payloads) cost little.
+Token, a PEM or PGP private key, a URL with a user name and password, and the password of a SQL
+`IDENTIFIED BY`. Every pattern runs in linear time, so long literals (Base64 payloads) cost
+little. Polish terms (`hasło`) are known too; letters with diacritics are compared without them.
+
+`personal_data_labels` is not part of the guard: it names personal data a text seems to hold, so
+that a page can say so; nothing is withheld for it.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ import binascii
 import re
 from functools import lru_cache
 
-SECRET_GUARD_STRATEGY_VERSION = "secret-guard.v2"
+SECRET_GUARD_STRATEGY_VERSION = "secret-guard.v3"
 
 # A word part containing one of these is secret-like.
 SECRET_WORDS = (
@@ -48,7 +52,12 @@ SECRET_WORDS = (
     "bearer",
     "cookie",
     "sessionid",
+    # Polish `hasło` (password), compared without diacritics.
+    "haslo",
+    "hasla",
 )
+# Other forms of `hasło`: whole parts only, because `phasellus` contains one.
+SECRET_WHOLE_PARTS = frozenset({"hasel", "haslem"})
 # Whole name parts only (they are ordinary inside longer words and in prose).
 SECRET_SHORT_PARTS = frozenset({"pw", "pswd", "pass"})
 # Two neighbouring parts that together are a secret term: `api key`, `API_KEY`, `privKey`.
@@ -141,9 +150,14 @@ _PART_RE = re.compile(r"[a-z0-9]+")
 _TRAILING_DIGITS_RE = re.compile(r"(?<=[a-z])[0-9]+$")
 
 
+# Polish letters without their diacritics, so that `HASŁO` is one word part.
+_PLAIN_LETTERS = str.maketrans("ĄĆĘŁŃÓŚŹŻąćęłńóśźż", "ACELNOSZZacelnoszz")
+
+
 def name_parts(name: str) -> list[str]:
     """The lower-case word parts of a name: camel case, `_`, `-`, `.`, `/` and blanks split."""
-    return _PART_RE.findall(_CAMEL_RE.sub(" ", name).casefold())
+    plain = name if name.isascii() else name.translate(_PLAIN_LETTERS)
+    return _PART_RE.findall(_CAMEL_RE.sub(" ", plain).casefold())
 
 
 def _normal(part: str) -> str:
@@ -161,7 +175,7 @@ def _secret_name(value: str) -> bool:
     parts = [_normal(part) for part in name_parts(value)]
     return (
         any(word in part for part in parts for word in SECRET_WORDS)
-        or any(part in SECRET_SHORT_PARTS for part in parts)
+        or any(part in SECRET_SHORT_PARTS or part in SECRET_WHOLE_PARTS for part in parts)
         or _has_pair(parts)
     )
 
@@ -176,7 +190,11 @@ def is_secret_text(text: str | None) -> bool:
     if not text:
         return False
     parts = [_normal(part) for part in name_parts(text)]
-    return any(word in part for part in parts for word in SECRET_WORDS) or _has_pair(parts)
+    return (
+        any(word in part for part in parts for word in SECRET_WORDS)
+        or any(part in SECRET_WHOLE_PARTS for part in parts)
+        or _has_pair(parts)
+    )
 
 
 @lru_cache(maxsize=65_536)
@@ -187,7 +205,7 @@ def is_secret_key(key: str) -> bool:
         return False
     return (
         any(part.endswith(word) for part in parts for word in SECRET_WORDS)
-        or any(part in SECRET_SHORT_PARTS for part in parts)
+        or any(part in SECRET_SHORT_PARTS or part in SECRET_WHOLE_PARTS for part in parts)
         or _has_pair(parts)
     )
 
@@ -196,8 +214,8 @@ def is_secret_key(key: str) -> bool:
 # never consumes values, so `Failed: password=x` finds `Failed` and `password`.
 KEY_RE = re.compile(
     r"""(?x)
-    (?<![A-Za-z0-9_.-])
-    (?P<key>[A-Za-z_][A-Za-z0-9_.-]*)
+    (?<![A-Za-z0-9_.\u00C0-\u024F-])
+    (?P<key>[A-Za-z_\u00C0-\u024F][A-Za-z0-9_.\u00C0-\u024F-]*)
     (?P<key_quote>["']?)
     (?P<separator>\s*[:=]\s*)
     """
@@ -221,8 +239,23 @@ JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 # the Base64 and header characters after the BEGIN line, so no END marker is searched for.
 PEM_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[A-Za-z0-9+/=\s:,.-]*")
 URL_USERINFO_RE = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)[^\s/?#@:]+:[^\s/?#@]+@")
+# The password in SQL: `CREATE USER x IDENTIFIED BY y`, `CONNECT TO x IDENTIFIED BY y`. In prose
+# ("orders identified by number") the words are ordinary, so lower case needs a quoted value or
+# the SQL statement around it.
+IDENTIFIED_BY_RE = re.compile(
+    r"""(?x)
+    (
+        \bIDENTIFIED\s+(?:WITH\s+\S+\s+)?BY\s+(?:VALUES\s+)? |
+        (?i:\bidentified\s+(?:with\s+\S+\s+)?by\s+(?:values\s+)?)(?=['"]) |
+        (?i:\b(?:(?:create|alter)\s+(?:user|role)|connect\s+to)\s+\S+\s+identified\s+by\s+)
+    )
+    ('[^']*'|"[^"]*"|[^\s;,)]+)
+    """
+)
 # Every value shape above contains one of these; texts without any skip the detailed checks.
-_SHAPE_HINT_RE = re.compile(r"(?i)authorization|bearer|basic\s|eyJ|-----BEGIN|://")
+_SHAPE_HINT_RE = re.compile(
+    r"(?i)authorization|bearer|basic\s|eyJ|-----BEGIN|://|identified\s"
+)
 
 
 def _is_basic_credentials(token: str) -> bool:
@@ -258,6 +291,7 @@ def secret_value_label(text: str) -> str | None:
         JWT_RE.search(text)
         or PEM_RE.search(text)
         or URL_USERINFO_RE.search(text)
+        or IDENTIFIED_BY_RE.search(text)
         or any(_is_basic_credentials(match.group(2)) for match in BASIC_RE.finditer(text))
     ):
         return "credential-like value"
@@ -299,4 +333,34 @@ def redact_secrets(text: str, marker: str = "[REDACTED]") -> str:
     cleaned = BASIC_RE.sub(basic, cleaned)
     cleaned = JWT_RE.sub(marker, cleaned)
     cleaned = PEM_RE.sub(marker, cleaned)
+    cleaned = IDENTIFIED_BY_RE.sub(lambda match: f"{match.group(1)}{marker}", cleaned)
     return URL_USERINFO_RE.sub(lambda match: f"{match.group(1)}{marker}@", cleaned)
+
+
+# --- personal data (reported, never withheld) ----------------------------------------------------
+
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+"
+)
+_PESEL_RE = re.compile(r"(?<![0-9.])[0-9]{11}(?![0-9.])")
+_PESEL_WEIGHTS = (1, 3, 7, 9, 1, 3, 7, 9, 1, 3)
+
+
+def _is_pesel(digits: str) -> bool:
+    """Whether 11 digits are a valid PESEL number: a birth date and a matching check digit."""
+    month = int(digits[2:4]) % 20
+    day = int(digits[4:6])
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return False
+    total = sum(weight * int(digit) for weight, digit in zip(_PESEL_WEIGHTS, digits, strict=False))
+    return (10 - total % 10) % 10 == int(digits[10])
+
+
+def personal_data_labels(text: str) -> list[str]:
+    """The kinds of personal data `text` seems to hold (never the values)."""
+    labels = []
+    if "@" in text and _EMAIL_RE.search(text):
+        labels.append("an e-mail address")
+    if any(_is_pesel(match.group(0)) for match in _PESEL_RE.finditer(text)):
+        labels.append("a PESEL number")
+    return labels

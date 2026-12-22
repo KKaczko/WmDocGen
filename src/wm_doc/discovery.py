@@ -37,6 +37,7 @@ FILE_ROLE_ORDER = {
 
 
 def scan_path(path: Path, selection: PackageSelectionConfig | None = None) -> InventoryResult:
+    stable_relative_path.cache_clear()
     scan_root = path.resolve()
     selection = selection if selection is not None else PackageSelectionConfig()
     package_roots: list[Path] = []

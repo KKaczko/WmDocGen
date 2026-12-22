@@ -52,6 +52,33 @@
           "default": null,
           "title": "Databaseproduct"
         },
+        "decoding": {
+          "anyOf": [
+            {
+              "enum": [
+                "decoded",
+                "partial"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decoding"
+        },
+        "jdbc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JdbcInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "operation": {
           "anyOf": [
             {
@@ -104,7 +131,9 @@
         "tables",
         "databaseProduct",
         "databaseName",
-        "transactionType"
+        "transactionType",
+        "decoding",
+        "jdbc"
       ],
       "title": "AdapterInfo",
       "type": "object"
@@ -131,6 +160,8 @@
           "enum": [
             "full",
             "partial",
+            "configuration",
+            "configuration-part",
             "opaque"
           ],
           "title": "Status",
@@ -216,6 +247,8 @@
               "enum": [
                 "full",
                 "partial",
+                "configuration",
+                "configuration-part",
                 "opaque"
               ],
               "type": "string"
@@ -534,6 +567,15 @@
           "title": "Notes",
           "type": "string"
         },
+        "sql": {
+          "default": "included",
+          "enum": [
+            "included",
+            "excluded"
+          ],
+          "title": "Sql",
+          "type": "string"
+        },
         "withheldStrings": {
           "title": "Withheldstrings",
           "type": "integer"
@@ -545,7 +587,8 @@
         "notes",
         "descriptions",
         "withheldStrings",
-        "conditionValues"
+        "conditionValues",
+        "sql"
       ],
       "title": "Disclosure",
       "type": "object"
@@ -1911,6 +1954,547 @@
       "title": "GraphTarget",
       "type": "object"
     },
+    "JdbcBind": {
+      "additionalProperties": false,
+      "description": "One `?` of the SQL and the input bound to it, by position.",
+      "properties": {
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field"
+        },
+        "javaType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Javatype"
+        },
+        "jdbcType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Jdbctype"
+        },
+        "operator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Operator"
+        },
+        "position": {
+          "title": "Position",
+          "type": "integer"
+        },
+        "role": {
+          "default": "value",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "position",
+        "field",
+        "javaType",
+        "jdbcType",
+        "column",
+        "operator",
+        "role"
+      ],
+      "title": "JdbcBind",
+      "type": "object"
+    },
+    "JdbcFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "title": "Basis",
+          "type": "string"
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "fact",
+            "inferred",
+            "risk",
+            "unknown",
+            "not-read"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "text": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "code": "#/$defs/CodeSegment",
+                "text": "#/$defs/TextSegment"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TextSegment"
+              },
+              {
+                "$ref": "#/$defs/CodeSegment"
+              }
+            ]
+          },
+          "title": "Text",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "code",
+        "text",
+        "basis"
+      ],
+      "title": "JdbcFinding",
+      "type": "object"
+    },
+    "JdbcInfo": {
+      "additionalProperties": false,
+      "description": "A decoded JDBC adapter service's configuration and SQL (owner decision, M15 extension).\n\n`sql` is the template exactly as configured when the analysis kept it and the build did\nnot exclude it; `sql_state` says which. `conditions` are the comparisons with a value\nwritten in that SQL (`CHANNEL = 'WEB'`), present only with it. Everything else is\nidentifiers and structure.",
+      "properties": {
+        "binds": {
+          "items": {
+            "$ref": "#/$defs/JdbcBind"
+          },
+          "title": "Binds",
+          "type": "array"
+        },
+        "conditions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Conditions",
+          "type": "array"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/JdbcFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "hypotheses": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Hypotheses",
+          "type": "array"
+        },
+        "keyFindings": {
+          "items": {
+            "$ref": "#/$defs/JdbcFinding"
+          },
+          "title": "Keyfindings",
+          "type": "array"
+        },
+        "maxRows": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maxrows"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "procedure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Procedure"
+        },
+        "queryTimeout": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Querytimeout"
+        },
+        "readStatus": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Readstatus"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/JdbcResult"
+          },
+          "title": "Results",
+          "type": "array"
+        },
+        "shape": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Shape",
+          "type": "array"
+        },
+        "sql": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sql"
+        },
+        "sqlLength": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sqllength"
+        },
+        "sqlState": {
+          "default": "absent",
+          "enum": [
+            "included",
+            "withheld",
+            "excluded",
+            "absent"
+          ],
+          "title": "Sqlstate",
+          "type": "string"
+        },
+        "statement": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statement"
+        },
+        "statementOutput": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statementoutput"
+        },
+        "substitutions": {
+          "items": {
+            "$ref": "#/$defs/JdbcSubstitution"
+          },
+          "title": "Substitutions",
+          "type": "array"
+        },
+        "supported": {
+          "title": "Supported",
+          "type": "boolean"
+        },
+        "tables": {
+          "items": {
+            "$ref": "#/$defs/JdbcTable"
+          },
+          "title": "Tables",
+          "type": "array"
+        },
+        "templateKind": {
+          "title": "Templatekind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "templateKind",
+        "supported",
+        "hypotheses",
+        "sql",
+        "sqlState",
+        "sqlLength",
+        "statement",
+        "readStatus",
+        "tables",
+        "procedure",
+        "shape",
+        "conditions",
+        "binds",
+        "substitutions",
+        "results",
+        "statementOutput",
+        "maxRows",
+        "queryTimeout",
+        "keyFindings",
+        "findings",
+        "notes"
+      ],
+      "title": "JdbcInfo",
+      "type": "object"
+    },
+    "JdbcResult": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field"
+        },
+        "jdbcType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Jdbctype"
+        },
+        "position": {
+          "title": "Position",
+          "type": "integer"
+        },
+        "resultField": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resultfield"
+        },
+        "resultType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resulttype"
+        }
+      },
+      "required": [
+        "position",
+        "field",
+        "jdbcType",
+        "resultField",
+        "resultType"
+      ],
+      "title": "JdbcResult",
+      "type": "object"
+    },
+    "JdbcSubstitution": {
+      "additionalProperties": false,
+      "description": "A DynamicSQL `${name}`: replaced by the text of an input before the statement runs.",
+      "properties": {
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "contexts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Contexts",
+          "type": "array"
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field"
+        },
+        "javaType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Javatype"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "field",
+        "javaType",
+        "contexts",
+        "column"
+      ],
+      "title": "JdbcSubstitution",
+      "type": "object"
+    },
+    "JdbcTable": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "enum": [
+            "read",
+            "write",
+            "read-write"
+          ],
+          "title": "Access",
+          "type": "string"
+        },
+        "clauses": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Clauses",
+          "type": "array"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entry"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "schemaName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Schemaname"
+        }
+      },
+      "required": [
+        "name",
+        "schemaName",
+        "access",
+        "clauses",
+        "entry"
+      ],
+      "title": "JdbcTable",
+      "type": "object"
+    },
     "Manifest": {
       "additionalProperties": false,
       "properties": {
@@ -2224,6 +2808,8 @@
           "enum": [
             "full",
             "partial",
+            "configuration",
+            "configuration-part",
             "opaque"
           ],
           "title": "Analysis",
@@ -2319,12 +2905,20 @@
           },
           "title": "Services",
           "type": "array"
+        },
+        "tables": {
+          "items": {
+            "$ref": "#/$defs/SearchTable"
+          },
+          "title": "Tables",
+          "type": "array"
         }
       },
       "required": [
         "contract",
         "services",
-        "packages"
+        "packages",
+        "tables"
       ],
       "title": "SearchIndex",
       "type": "object"
@@ -2385,6 +2979,8 @@
           "enum": [
             "full",
             "partial",
+            "configuration",
+            "configuration-part",
             "opaque"
           ],
           "title": "Analysis",
@@ -2446,6 +3042,29 @@
         "purpose"
       ],
       "title": "SearchService",
+      "type": "object"
+    },
+    "SearchTable": {
+      "additionalProperties": false,
+      "description": "A database table and the JDBC adapter services that use it directly.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "uses": {
+          "items": {
+            "$ref": "#/$defs/TableUse"
+          },
+          "title": "Uses",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "uses"
+      ],
+      "title": "SearchTable",
       "type": "object"
     },
     "ServerOverview": {
@@ -2825,6 +3444,31 @@
         "xmlPath"
       ],
       "title": "SourceRef",
+      "type": "object"
+    },
+    "TableUse": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "enum": [
+            "read",
+            "write",
+            "read-write",
+            "unknown"
+          ],
+          "title": "Access",
+          "type": "string"
+        },
+        "serviceId": {
+          "title": "Serviceid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "serviceId",
+        "access"
+      ],
+      "title": "TableUse",
       "type": "object"
     },
     "TextSegment": {

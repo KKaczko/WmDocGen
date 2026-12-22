@@ -280,6 +280,16 @@ h1:focus {
   border: 1px dashed currentColor;
 }
 
+.analysis-configuration {
+  color: var(--ok);
+  border-color: currentColor;
+}
+
+.analysis-configuration-part {
+  color: var(--warn);
+  border: 1px dashed currentColor;
+}
+
 .analysis-opaque {
   color: var(--muted);
   border: 1px dotted currentColor;
@@ -332,6 +342,11 @@ h1:focus {
   border-left-color: var(--ok);
 }
 
+.provenance-configuration {
+  border-left-color: var(--ok);
+}
+
+.provenance-configuration-part,
 .provenance-partial {
   border-left-color: var(--warn);
 }
@@ -634,6 +649,20 @@ details ol {
   max-width: 100%;
 }
 
+/* An SQL template: plain text, line breaks kept, long lines wrap. */
+.sql {
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  max-height: 24rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
 .facts {
   grid-template-columns: max-content minmax(0, 1fr);
 }
@@ -749,6 +778,16 @@ a.graph-node-name {
   border: 1.5px dashed var(--warn);
 }
 
+.graph-node.analysis-configuration {
+  border-color: var(--ok);
+  background: var(--neutral-soft);
+}
+
+.graph-node.analysis-configuration-part {
+  border: 1.5px dashed var(--warn);
+  background: var(--neutral-soft);
+}
+
 .graph-node.analysis-opaque {
   border: 1.5px dotted var(--muted);
   background: var(--neutral-soft);
@@ -849,6 +888,16 @@ a.graph-node-name {
 
 .swatch.analysis-partial {
   border: 1.5px dashed var(--warn);
+}
+
+.swatch.analysis-configuration {
+  border-color: var(--ok);
+  background: var(--neutral-soft);
+}
+
+.swatch.analysis-configuration-part {
+  border: 1.5px dashed var(--warn);
+  background: var(--neutral-soft);
 }
 
 .swatch.analysis-opaque {

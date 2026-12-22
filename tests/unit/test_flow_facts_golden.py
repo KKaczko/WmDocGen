@@ -41,6 +41,9 @@ from wm_doc.flow_logic import compute_flow_logic
 from wm_doc.ir import AnalysisResult
 from wm_doc.pseudocode import (
     DETAIL_LADDER,
+    FULL_DETAIL,
+    MINIMAL_DETAIL,
+    REDUCED_DETAIL,
     callee_outputs_lookup,
     load_flow_comments,
     render_pseudocode,
@@ -100,7 +103,8 @@ def _snapshot(analysis: AnalysisResult, root: Path) -> dict[str, dict[str, str]]
         }
         comments = load_flow_comments(root, service, config)
         logic = compute_flow_logic(service)
-        for level, detail in enumerate(DETAIL_LADDER):
+        # The levels between these cut only the SQL of JDBC adapters, which none of these call.
+        for level, detail in enumerate((FULL_DETAIL, REDUCED_DETAIL, MINIMAL_DETAIL)):
             text = render_pseudocode(
                 service,
                 lambda target: f"note for {target}",
@@ -126,6 +130,14 @@ def _snapshot(analysis: AnalysisResult, root: Path) -> dict[str, dict[str, str]]
             entry["decisions_block"] = _digest(decisions_block(logic))
         snapshot[name] = entry
     return snapshot
+
+
+def test_the_sql_levels_change_nothing_without_adapters() -> None:
+    analysis = analyze_path(SAMPLES, load_config(None), None, processes_file_explicit=False)
+    for service in analysis.services:
+        full = render_pseudocode(service, lambda _: None)
+        for detail in DETAIL_LADDER[: DETAIL_LADDER.index(REDUCED_DETAIL)]:
+            assert render_pseudocode(service, lambda _: None, detail=detail) == full
 
 
 def _digest(text: str) -> str:

@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 
 import type { Call } from "../contract";
-import { RELATION_LABEL, STATUS_HELP, STATUS_LABEL, servicePath } from "./labels";
+import { ANALYSIS_LABEL, RELATION_LABEL, STATUS_HELP, STATUS_LABEL, servicePath } from "./labels";
 import { SectionHeading } from "./SectionHeading";
 
 export function CallsSection({ calls, total }: { calls: readonly Call[]; total: number }) {
@@ -63,8 +63,9 @@ function CallRow({ call }: { call: Call }) {
         <span className={`chip status-${call.status}`} title={STATUS_HELP[call.status]}>
           {STATUS_LABEL[call.status]}
         </span>
-        {call.status === "resolved" && call.targetAnalysis === "opaque" ? (
-          <div className="muted small">not analysed (opaque)</div>
+        {call.status === "resolved" &&
+        (call.targetAnalysis === "opaque" || call.targetAnalysis === "configuration-part") ? (
+          <div className="muted small">{ANALYSIS_LABEL[call.targetAnalysis].toLowerCase()}</div>
         ) : null}
       </td>
       <td>{RELATION_LABEL[call.relation]}</td>

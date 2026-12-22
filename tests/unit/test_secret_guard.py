@@ -22,6 +22,7 @@ from wm_doc.secret_guard import (
     is_secret_key,
     is_secret_name,
     is_secret_text,
+    personal_data_labels,
     redact_secrets,
     secret_value_label,
 )
@@ -61,6 +62,12 @@ def _path(raw: str | None) -> str:
         "sessionId",
         "authCookie",
         "password1",
+        "HASLO",
+        "hasło",
+        "HASŁO_UŻYTKOWNIKA",
+        "noweHaslo",
+        "hasla",
+        "zmianaHaseł",
     ],
 )
 def test_secret_names_are_recognised_in_any_spelling(name: str) -> None:
@@ -69,7 +76,10 @@ def test_secret_names_are_recognised_in_any_spelling(name: str) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["/order/status", "author", "authority", "orderId", "setup-wd", "apiVersion", "bypass"],
+    [
+        "/order/status", "author", "authority", "orderId", "setup-wd", "apiVersion", "bypass",
+        "hasLocation", "hasElement", "płatność", "zażółć",
+    ],  # fmt: skip
 )
 def test_ordinary_names_are_not_secret(name: str) -> None:
     assert not is_secret_name(name)
@@ -118,6 +128,14 @@ def test_keys_inside_a_text_must_be_or_end_with_a_secret_term(key: str, secret: 
         ("readPrivateKeys: reads the key ring", None),
         ("Calls pgp.services.keys:readPrivateKeys: then testReadPrivateKeys: checks", None),
         ("Then pkg.tokens:issue runs", None),
+        ("WHERE HASLO = 'x'", "secret-like key/value"),
+        ("WHERE HASŁO = 'x'", "secret-like key/value"),
+        ("CREATE USER u IDENTIFIED BY x9", "credential-like value"),
+        ("alter user u identified by x9", "credential-like value"),
+        ("connect to u identified by x9 using 'db'", "credential-like value"),
+        ("grant connect to u identified by 'x9'", "credential-like value"),
+        ("Orders are identified by their number.", None),
+        ("It sends the order to customers identified by an e-mail address.", None),
         ("passwordPolicy: strict", None),
         ("Basic validation of the order", None),
         ("https://example.test/path", None),
@@ -140,6 +158,10 @@ def test_secret_values_are_recognised_by_their_shape(text: str, label: str | Non
         "-----BEGIN RSA PRIVATE KEY-----\n" * 5_000,
         "a=b " * 50_000,
         "x: " * 70_000,
+        "identified by " * 20_000,
+        "create user " * 20_000,
+        "a@" * 100_000,
+        "44051401359" * 20_000,
     ],
     ids=[
         "run",
@@ -151,6 +173,10 @@ def test_secret_values_are_recognised_by_their_shape(text: str, label: str | Non
         "pem-many",
         "pairs",
         "keys",
+        "identified",
+        "create-user",
+        "at-signs",
+        "digits",
     ],
 )
 def test_long_values_are_checked_in_linear_time(text: str) -> None:
@@ -159,6 +185,7 @@ def test_long_values_are_checked_in_linear_time(text: str) -> None:
     secret_value_label(text)
     redact_secrets(text)
     is_secret_name(text)
+    personal_data_labels(text)
 
     assert time.perf_counter() - started < 2.0
 
@@ -166,7 +193,9 @@ def test_long_values_are_checked_in_linear_time(text: str) -> None:
 def test_free_text_uses_secret_terms_but_not_short_words() -> None:
     assert is_secret_text("Reads the API key from the vault.")
     assert is_secret_text("Refreshes the access token.")
+    assert is_secret_text("Zmiana haseł użytkowników.")
     assert not is_secret_text("Pass the order to the warehouse, then pw ends.")
+    assert not is_secret_text("Phasellus vitae.")  # holds `hasel`, a form of `hasło`
 
 
 @pytest.mark.parametrize(
@@ -181,6 +210,8 @@ def test_free_text_uses_secret_terms_but_not_short_words() -> None:
         ("passwordHash=ph-3", "ph-3"),
         ("password1=p1-4", "p1-4"),
         ("apiKeys=ak-5", "ak-5"),
+        ("hasło=h-6", "h-6"),
+        ("CREATE USER u IDENTIFIED BY i-7", "i-7"),
     ],
 )
 def test_a_secret_pair_is_redacted_wherever_it_stands(text: str, secret: str) -> None:
@@ -241,5 +272,25 @@ def test_a_new_guard_version_invalidates_cached_analyses(
     config = load_config(None)
     before = input_fingerprint(tmp_path, config, None, False)
     monkeypatch.setattr("wm_doc.analysis_cache.SECRET_GUARD_STRATEGY_VERSION", "secret-guard.v99")
+
+    assert input_fingerprint(tmp_path, config, None, False) != before
+
+
+def test_personal_data_is_named_but_never_repeated() -> None:
+    # 44051401359 is the example number of the PESEL documentation, not a person's.
+    assert personal_data_labels("WHERE pesel = '44051401359'") == ["a PESEL number"]
+    assert personal_data_labels("WHERE id = 44051401358") == []  # wrong check digit
+    assert personal_data_labels("WHERE id = 99999999999") == []  # no such date
+    assert personal_data_labels("-- ask jan.kowalski@example.test") == ["an e-mail address"]
+    assert personal_data_labels("SELECT a FROM t@dblink WHERE x = ?") == []
+
+
+@pytest.mark.parametrize("constant", ["SQL_ANALYSIS_VERSION", "ADAPTER_READING_VERSION"])
+def test_a_new_reading_of_adapters_invalidates_cached_analyses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, constant: str
+) -> None:
+    config = load_config(None)
+    before = input_fingerprint(tmp_path, config, None, False)
+    monkeypatch.setattr(f"wm_doc.analysis_cache.{constant}", 999)
 
     assert input_fingerprint(tmp_path, config, None, False) != before

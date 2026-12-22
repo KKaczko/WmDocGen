@@ -4,7 +4,8 @@ These models describe every JSON file the explorer app reads. They are a project
 analysis made for a browser, not a copy of `analysis.json`: the vocabulary is lowercase and
 owned here, so renaming an analysis enum never reaches the app.
 
-Versioning: optional fields may be added within v1; removing or renaming anything is v2.
+Versioning: optional fields, and values of a vocabulary, may be added within v1 (an export
+always carries the app it was made for); removing or renaming anything is v2.
 `docs/contracts/explorer.v1.schema.json` is generated from these models (`contract_schema`).
 """
 
@@ -21,7 +22,10 @@ ContractVersion = Literal["wm-doc-explorer.v1"]
 CONTRACT: ContractVersion = "wm-doc-explorer.v1"
 
 ServiceKind = Literal["flow", "java", "adapter", "opaque"]
-AnalysisLevel = Literal["full", "partial", "opaque"]
+# `configuration`: a JDBC adapter service whose configuration and SQL were read (it has no
+# steps); `configuration-part`: one of which only the template, connection and tables are known.
+AnalysisLevel = Literal["full", "partial", "configuration", "configuration-part", "opaque"]
+TableAccess = Literal["read", "write", "read-write", "unknown"]
 CallStatus = Literal["resolved", "platform", "outside", "unresolved", "dynamic", "unsupported"]
 Relation = Literal["invokes", "transformer", "java-invoke", "call-like"]
 DescriptionState = Literal["approved", "stale", "draft", "edited", "none"]
@@ -29,6 +33,9 @@ DescriptionsShown = Literal["approved", "all", "none"]
 DatasetKind = Literal["synthetic", "private"]
 Severity = Literal["info", "warning", "error"]
 ConditionValues = Literal["included", "excluded"]
+SqlShown = Literal["included", "excluded"]
+JdbcFindingKind = Literal["fact", "inferred", "risk", "unknown", "not-read"]
+SqlTextState = Literal["included", "withheld", "excluded", "absent"]
 Certainty = Literal["observed", "derived", "possible", "unknown"]
 OriginBasis = Literal[
     "flow-xml", "is-rule", "callee-signature", "service-signature", "caller-pipeline", "limit"
@@ -84,6 +91,8 @@ class Disclosure(ContractModel):
     withheld_strings: int
     # Case labels (branch condition values) in flows/: shown unless the build excludes them.
     condition_values: ConditionValues = "included"
+    # JDBC adapter SQL templates (owner decision, M15 extension): shown unless excluded.
+    sql: SqlShown = "included"
 
 
 class Counts(ContractModel):
@@ -125,10 +134,23 @@ class SearchPackage(ContractModel):
     purpose: str | None = None
 
 
+class TableUse(ContractModel):
+    service_id: str
+    access: TableAccess
+
+
+class SearchTable(ContractModel):
+    """A database table and the JDBC adapter services that use it directly."""
+
+    name: str  # upper case, with its schema when that is written
+    uses: list[TableUse]
+
+
 class SearchIndex(ContractModel):
     contract: ContractVersion = CONTRACT
     services: list[SearchService]
     packages: list[SearchPackage]
+    tables: list[SearchTable] = Field(default_factory=list)
 
 
 # --- services/<id>.json ----------------------------------------------------------------------
@@ -248,6 +270,84 @@ class DocumentUse(ContractModel):
     resolved: bool
 
 
+class JdbcTable(ContractModel):
+    name: str
+    schema_name: str | None = None
+    access: Literal["read", "write", "read-write"]
+    clauses: list[str] = Field(default_factory=list)
+    entry: str | None = None  # its name in `SearchIndex.tables`
+
+
+class JdbcBind(ContractModel):
+    """One `?` of the SQL and the input bound to it, by position."""
+
+    position: int
+    field: str | None = None
+    java_type: str | None = None
+    jdbc_type: str | None = None
+    column: str | None = None  # the column it is compared with or assigned to
+    operator: str | None = None
+    role: str = "value"
+
+
+class JdbcSubstitution(ContractModel):
+    """A DynamicSQL `${name}`: replaced by the text of an input before the statement runs."""
+
+    name: str
+    field: str | None = None
+    java_type: str | None = None
+    contexts: list[str] = Field(default_factory=list)
+    column: str | None = None
+
+
+class JdbcResult(ContractModel):
+    position: int
+    field: str | None = None
+    jdbc_type: str | None = None
+    result_field: str | None = None
+    result_type: str | None = None
+
+
+class JdbcFinding(ContractModel):
+    kind: JdbcFindingKind
+    code: str
+    text: list[Segment]
+    basis: str
+
+
+class JdbcInfo(ContractModel):
+    """A decoded JDBC adapter service's configuration and SQL (owner decision, M15 extension).
+
+    `sql` is the template exactly as configured when the analysis kept it and the build did
+    not exclude it; `sql_state` says which. `conditions` are the comparisons with a value
+    written in that SQL (`CHANNEL = 'WEB'`), present only with it. Everything else is
+    identifiers and structure.
+    """
+
+    template_kind: str
+    supported: bool
+    hypotheses: list[str] = Field(default_factory=list)  # unconfirmed readings needed
+    sql: str | None = None
+    sql_state: SqlTextState = "absent"
+    sql_length: int | None = None
+    statement: str | None = None
+    read_status: str | None = None  # analysed, partial or not_analysed
+    tables: list[JdbcTable] = Field(default_factory=list)
+    procedure: str | None = None
+    shape: list[str] = Field(default_factory=list)  # WHERE, ORDER BY, pagination, ...
+    conditions: list[str] = Field(default_factory=list)
+    binds: list[JdbcBind] = Field(default_factory=list)
+    substitutions: list[JdbcSubstitution] = Field(default_factory=list)
+    results: list[JdbcResult] = Field(default_factory=list)
+    statement_output: str | None = None
+    max_rows: str | None = None
+    query_timeout: str | None = None
+    # What to check first (risks, unread SQL), one per code; `findings` has every one.
+    key_findings: list[JdbcFinding] = Field(default_factory=list)
+    findings: list[JdbcFinding] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)  # what the SQL reader has to say
+
+
 class AdapterInfo(ContractModel):
     """Allow-listed JDBC adapter configuration (see wm_doc.adapters); never credentials."""
 
@@ -259,6 +359,8 @@ class AdapterInfo(ContractModel):
     database_product: str | None = None
     database_name: str | None = None
     transaction_type: str | None = None
+    decoding: Literal["decoded", "partial"] | None = None
+    jdbc: JdbcInfo | None = None
 
 
 SectionKey = Literal[

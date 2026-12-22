@@ -1,9 +1,9 @@
 # WmDocGen Explorer (M13 PoC)
 
-The explorer is a static web app over the analysis: search every service and package, open a
-service to see what it does (its reviewed description), its signature, calls, callers, entry
-points, the data and systems it touches and its adapter configuration, and follow calls from
-service to service. Every section says where its content comes from: static analysis, the
+The explorer is a static web app over the analysis: search every service, package and database
+table (who writes `ORDERS`?), open a service to see what it does (its reviewed description),
+its signature, calls, callers, entry points, the data and systems it touches and its adapter
+configuration, and follow calls from service to service. Every section says where its content comes from: static analysis, the
 adapter configuration, or an AI description and its review state. Python builds the data;
 the prebuilt app ships inside the Python package, so users need no Node.js. There is no
 backend, database or connection to Integration Server.
@@ -64,7 +64,7 @@ The app reads only these files, never `analysis.json`:
 | File | Content |
 | --- | --- |
 | `data/manifest.json` | contract version, generator, dataset kind and label, disclosure settings, counts, content digest |
-| `data/search.json` | every service (ID, name, package, kind, analysis level, description state, purpose line) and package |
+| `data/search.json` | every service (ID, name, package, kind, analysis level, description state, purpose line), package, and database table with the JDBC adapter services that read or write it |
 | `data/graph.json` | every call as `[from, to, relation, count]` between services (indexes into `services`, in `search.json` order) and other targets (built-in, outside, unresolved, dynamic); loaded on the first graph view |
 | `data/overview.json` | the server overview description and the packages left out of the analysis |
 | `data/packages/<id>.json` | one package: services, entry points, calls into and from other packages, own data effects, overview |
@@ -77,6 +77,14 @@ The app reads only these files, never `analysis.json`:
 - IDs are 16 hex characters of a sha256 of the package and name: names differing only in
   case would collide as Windows file names. The app looks names up in `search.json` and only
   ever fetches by ID.
+- Analysis levels: `full`, `partial`, `configuration` (a JDBC adapter service whose
+  configuration and SQL were decoded; it has no steps), `configuration-part` (a JDBC adapter
+  service of which only the template, connection and tables are known: another template, or a
+  value read in part) and `opaque` (any other service type: not analysed).
+- Tables (`search.json`, route `#/t/<TABLE>`): names in upper case, with the schema when the
+  SQL writes one, so `ORDERS` and `SALES.ORDERS` are two entries. Only what JDBC adapter
+  services use directly is listed; a table whose schema is a `${name}` substitution is not,
+  and neither are tables used by Java code or `pub.db` services. The page says so.
 - Call status: `resolved` (an analysed service), `platform` (`pub.*`/`wm.*`), `outside` (a
   service name not among the analysed packages), `unresolved`, `dynamic` (target computed at
   run time) and `unsupported`. The classification is shared with focused publication
@@ -90,12 +98,28 @@ The app reads only these files, never `analysis.json`:
   Dynamic and unsupported calls get one target node per calling service, so they never
   look like a hub.
 - Excluded: literal values, designer comments, Notes, the facts block, headings people added
-  to a description, SQL, connection properties, absolute paths, EXIT failure messages. A data
+  to a description, connection properties, absolute paths, EXIT failure messages, and SQL
+  other than the template of a decoded JDBC adapter service (below). A data
   effect known from a literal (for example the URL of an HTTP call) shows `(literal, not
   exported)` in place of the value; mapped pipeline paths are kept. In the conditional flow a
   field set by a MAPSET reads "set to a literal (literal, not exported)" and a scenario ruled
   out by a literal never names it. Branch condition values are the one exception to the
   literal rule (owner decision): shown unless `--condition-values exclude`.
+- JDBC adapter services (owner decision, M15 extension): `adapter.decoding` and
+  `adapter.jdbc` (`JdbcInfo`) of a decoded DynamicSQL or CustomSQL service carry the SQL
+  template (`sql`, with `sqlState` included, withheld, excluded or absent), the statement,
+  tables with read or write access, bind parameters with the column each meets, `${name}`
+  substitutions, result fields, maximum rows and query timeout, how completely the SQL was read
+  (`readStatus`, `notes`), and the findings, each marked fact, inferred, potential risk,
+  unknown at run time or not read by wm-doc (`jdbc_facts`, including what direct callers pass;
+  a literal a caller sets shows `(literal, not exported)`). `keyFindings` are the risks and
+  unread parts, one per kind, shown under the description. `conditions` are the values written
+  in the SQL and are exported only together with it. The SQL is exported only when the analysis kept it under the free-text
+  policy (the secret guard first) and it passes the disclosure scan (`TextGuard.sql`, line
+  breaks kept, at most 100,000 characters); otherwise it is withheld and counted.
+  `wm-doc explorer build --sql exclude` leaves every SQL text out (`Disclosure.sql`) and keeps
+  the tables, parameters and findings. The app shows the SQL as plain text in a `<pre>`; other
+  templates show "decoded, not interpreted". `hypotheses` names unconfirmed binary readings.
 - The conditional flow (`src/wm_doc/explorer/flow.py`) is computed in Python like the
   Decisions section of a service page (`flow_logic`, `flow_lineage`, `flow_scenarios`) and
   uses its wording (`render/flow_markdown.py`); the app only shows it. Limits: 1,500 outline
@@ -108,7 +132,8 @@ The app reads only these files, never `analysis.json`:
 - Description states match `wm-doc status`: approved, stale (approved, facts changed),
   draft, edited. Only the Purpose, Usage, What it does to data, Main steps, Detailed flow and
   Error handling sections are exported.
-- Optional fields may be added within v1; removing or renaming anything is v2. The app shows an
+- Optional fields and vocabulary values may be added within v1; removing or renaming anything
+  is v2. The app shows an
   error page for another contract version.
 
 ## Scale

@@ -47,6 +47,7 @@ export interface Disclosure {
   designerComments: "excluded";
   literals: "excluded";
   notes: "excluded";
+  sql: "included" | "excluded";
   withheldStrings: number;
 }
 /**
@@ -66,6 +67,7 @@ export interface SearchIndex {
   contract: "wm-doc-explorer.v1";
   packages: SearchPackage[];
   services: SearchService[];
+  tables: SearchTable[];
 }
 /**
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
@@ -83,13 +85,31 @@ export interface SearchPackage {
  * via the `definition` "SearchService".
  */
 export interface SearchService {
-  analysis: "full" | "partial" | "opaque";
+  analysis: "full" | "partial" | "configuration" | "configuration-part" | "opaque";
   description: "approved" | "stale" | "draft" | "edited" | "none";
   id: string;
   kind: "flow" | "java" | "adapter" | "opaque";
   name: string;
   package: string;
   purpose: string | null;
+}
+/**
+ * A database table and the JDBC adapter services that use it directly.
+ *
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "SearchTable".
+ */
+export interface SearchTable {
+  name: string;
+  uses: TableUse[];
+}
+/**
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "TableUse".
+ */
+export interface TableUse {
+  access: "read" | "write" | "read-write" | "unknown";
+  serviceId: string;
 }
 /**
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
@@ -130,10 +150,123 @@ export interface AdapterInfo {
   connection: string | null;
   databaseName: string | null;
   databaseProduct: string | null;
+  decoding: ("decoded" | "partial") | null;
+  jdbc: JdbcInfo | null;
   operation: string | null;
   tables: string[];
   template: string | null;
   transactionType: string | null;
+}
+/**
+ * A decoded JDBC adapter service's configuration and SQL (owner decision, M15 extension).
+ *
+ * `sql` is the template exactly as configured when the analysis kept it and the build did
+ * not exclude it; `sql_state` says which. `conditions` are the comparisons with a value
+ * written in that SQL (`CHANNEL = 'WEB'`), present only with it. Everything else is
+ * identifiers and structure.
+ *
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "JdbcInfo".
+ */
+export interface JdbcInfo {
+  binds: JdbcBind[];
+  conditions: string[];
+  findings: JdbcFinding[];
+  hypotheses: string[];
+  keyFindings: JdbcFinding[];
+  maxRows: string | null;
+  notes: string[];
+  procedure: string | null;
+  queryTimeout: string | null;
+  readStatus: string | null;
+  results: JdbcResult[];
+  shape: string[];
+  sql: string | null;
+  sqlLength: number | null;
+  sqlState: "included" | "withheld" | "excluded" | "absent";
+  statement: string | null;
+  statementOutput: string | null;
+  substitutions: JdbcSubstitution[];
+  supported: boolean;
+  tables: JdbcTable[];
+  templateKind: string;
+}
+/**
+ * One `?` of the SQL and the input bound to it, by position.
+ *
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "JdbcBind".
+ */
+export interface JdbcBind {
+  column: string | null;
+  field: string | null;
+  javaType: string | null;
+  jdbcType: string | null;
+  operator: string | null;
+  position: number;
+  role: string;
+}
+/**
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "JdbcFinding".
+ */
+export interface JdbcFinding {
+  basis: string;
+  code: string;
+  kind: "fact" | "inferred" | "risk" | "unknown" | "not-read";
+  text: (TextSegment | CodeSegment)[];
+}
+/**
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "TextSegment".
+ */
+export interface TextSegment {
+  kind: "text";
+  text: string;
+}
+/**
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "CodeSegment".
+ */
+export interface CodeSegment {
+  code: string;
+  kind: "code";
+  ref: string | null;
+}
+/**
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "JdbcResult".
+ */
+export interface JdbcResult {
+  field: string | null;
+  jdbcType: string | null;
+  position: number;
+  resultField: string | null;
+  resultType: string | null;
+}
+/**
+ * A DynamicSQL `${name}`: replaced by the text of an input before the statement runs.
+ *
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "JdbcSubstitution".
+ */
+export interface JdbcSubstitution {
+  column: string | null;
+  contexts: string[];
+  field: string | null;
+  javaType: string | null;
+  name: string;
+}
+/**
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "JdbcTable".
+ */
+export interface JdbcTable {
+  access: "read" | "write" | "read-write";
+  clauses: string[];
+  entry: string | null;
+  name: string;
+  schemaName: string | null;
 }
 /**
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
@@ -143,7 +276,7 @@ export interface AnalysisInfo {
   disabledSteps: number;
   findings: Finding[];
   findingsTotal: number;
-  status: "full" | "partial" | "opaque";
+  status: "full" | "partial" | "configuration" | "configuration-part" | "opaque";
 }
 /**
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
@@ -184,7 +317,7 @@ export interface Call {
   relation: "invokes" | "transformer" | "java-invoke" | "call-like";
   status: "resolved" | "platform" | "outside" | "unresolved" | "dynamic" | "unsupported";
   target: string;
-  targetAnalysis: ("full" | "partial" | "opaque") | null;
+  targetAnalysis: ("full" | "partial" | "configuration" | "configuration-part" | "opaque") | null;
   targetId: string | null;
   targetKind: ("flow" | "java" | "adapter" | "opaque") | null;
 }
@@ -219,23 +352,6 @@ export interface DescriptionSection {
     | "entryPoints"
     | "systemsAndData";
   paragraphs: (TextSegment | CodeSegment)[][];
-}
-/**
- * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
- * via the `definition` "TextSegment".
- */
-export interface TextSegment {
-  kind: "text";
-  text: string;
-}
-/**
- * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
- * via the `definition` "CodeSegment".
- */
-export interface CodeSegment {
-  code: string;
-  kind: "code";
-  ref: string | null;
 }
 /**
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
@@ -543,7 +659,7 @@ export interface PackageEntryPoint {
  * via the `definition` "PackageService".
  */
 export interface PackageService {
-  analysis: "full" | "partial" | "opaque";
+  analysis: "full" | "partial" | "configuration" | "configuration-part" | "opaque";
   description: "approved" | "stale" | "draft" | "edited" | "none";
   id: string;
   kind: "flow" | "java" | "adapter" | "opaque";

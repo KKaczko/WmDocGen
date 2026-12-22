@@ -14,6 +14,8 @@ export const KIND_LABEL: Record<Kind, string> = {
 export const ANALYSIS_LABEL: Record<Analysis, string> = {
   full: "Fully analysed",
   partial: "Partly analysed",
+  configuration: "Configuration decoded",
+  "configuration-part": "Configuration read in part",
   opaque: "Not analysed (opaque)",
 };
 
@@ -65,6 +67,10 @@ export function servicePath(name: string, packageName?: string): string {
 
 export function packagePath(name: string): string {
   return `/p/${encodeURIComponent(name)}`;
+}
+
+export function tablePath(name: string): string {
+  return `/t/${encodeURIComponent(name)}`;
 }
 
 export function shortName(name: string): string {

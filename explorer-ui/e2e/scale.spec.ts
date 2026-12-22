@@ -29,7 +29,7 @@ test("initial transfer and time until search works", async ({ page }) => {
   });
   const started = Date.now();
   await page.goto("/");
-  const search = page.getByRole("combobox", { name: "Search services and packages" });
+  const search = page.getByRole("combobox", { name: "Search services, packages and tables" });
   await search.fill("step012");
   await expect(page.getByRole("option").first()).toBeVisible();
   const usable = Date.now() - started;
@@ -43,7 +43,7 @@ test("initial transfer and time until search works", async ({ page }) => {
 test("search keeps up with typing", async ({ page }) => {
   await page.goto("/");
   await expect(heading(page)).toBeVisible();
-  await page.getByRole("combobox", { name: "Search services and packages" }).focus();
+  await page.getByRole("combobox", { name: "Search services, packages and tables" }).focus();
   const times: number[] = [];
   for (const text of [
     "s",
@@ -69,9 +69,9 @@ test("search keeps up with typing", async ({ page }) => {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       return performance.now() - started;
     }, text);
-    await expect(page.getByRole("combobox", { name: "Search services and packages" })).toHaveValue(
-      text,
-    );
+    await expect(
+      page.getByRole("combobox", { name: "Search services, packages and tables" }),
+    ).toHaveValue(text);
     times.push(elapsed);
   }
   const p95 = percentile(times, 0.95);
@@ -83,7 +83,7 @@ test("search keeps up with typing", async ({ page }) => {
 test("a service opens quickly", async ({ page }) => {
   await page.goto("/");
   await expect(heading(page)).toBeVisible();
-  const search = page.getByRole("combobox", { name: "Search services and packages" });
+  const search = page.getByRole("combobox", { name: "Search services, packages and tables" });
   await search.fill("demo150.flows:step012");
   await expect(page.getByRole("option").first()).toBeVisible();
   const started = Date.now();
