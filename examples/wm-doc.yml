@@ -8,6 +8,19 @@ packages:
   # Skip packages whose manifest.v3 says system_package=yes.
   skipSystemPackages: true
 
+entryPoints:
+  # Services that start processing although nothing in the packages shows it, for example
+  # because a scheduler or another system calls them. Each gets an entry-point page.
+  # Matched without case. Patterns with `*` need quotes.
+  #
+  # Package names: every FLOW service of these packages that no analysed service calls and no
+  # trigger starts. Helpers that something calls are left out.
+  packages: ["*Channel*", "*HUB*"]
+  # Services by full name (`namespace:service`): FLOW and Java, also when something calls them.
+  services: ["acme.batch.*:start*"]
+  # Never, even when a pattern above matches.
+  exclude: ["*:test*"]
+
 classification:
   importance:
     important:

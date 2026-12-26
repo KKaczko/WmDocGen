@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,6 +22,7 @@ from wm_doc.pseudocode import (
     DETAIL_LADDER,
     FULL_DETAIL,
     MINIMAL_DETAIL,
+    REDUCED_DETAIL,
     CalleeAdapters,
     render_pseudocode,
 )
@@ -76,6 +78,46 @@ def fit_facts(
     before anything else is cut. Returns the facts and whether anything was left out to make
     them fit.
     """
+    fitted = fit_with_detail(
+        service,
+        callee_note,
+        comments,
+        num_ctx,
+        facts_text=facts_text,
+        external_note=external_note,
+        overhead_chars=overhead_chars,
+        num_predict=num_predict,
+        callee_outputs=callee_outputs,
+        flow=flow,
+        flow_block=flow_block,
+        callee_adapters=callee_adapters,
+    )
+    return fitted.text, fitted.shortened
+
+
+@dataclass(frozen=True, slots=True)
+class FittedFacts:
+    text: str
+    shortened: bool  # anything was left out
+    steps_cut: bool  # mappings or whole steps were left out, not only SQL
+
+
+def fit_with_detail(
+    service: FlowService,
+    callee_note: Callable[[str], str | None],
+    comments: Mapping[str, str],
+    num_ctx: int,
+    *,
+    facts_text: str | None = None,
+    external_note: Callable[[str], str | None] | None = None,
+    overhead_chars: int = DEFAULT_OVERHEAD_CHARS,
+    num_predict: int = DEFAULT_NUM_PREDICT,
+    callee_outputs: Callable[[str], str | None] | None = None,
+    flow: FlowLogic | None = None,
+    flow_block: str = "",
+    callee_adapters: CalleeAdapters | None = None,
+) -> FittedFacts:
+    """`fit_facts`, which also says how much was left out."""
     budget_tokens = num_ctx - num_predict - PROMPT_MARGIN_TOKENS
     tail = f"\n{flow_block}" if flow_block else ""
     budget_chars = max(budget_tokens * CHARS_PER_TOKEN - overhead_chars - len(tail), 1000)
@@ -92,7 +134,8 @@ def fit_facts(
             callee_adapters=callee_adapters,
         )
         if len(facts) <= budget_chars:
-            return facts + tail, detail is not FULL_DETAIL
+            cut = detail in (REDUCED_DETAIL, MINIMAL_DETAIL)
+            return FittedFacts(facts + tail, detail is not FULL_DETAIL, cut)
     facts = render_pseudocode(
         service,
         callee_note,
@@ -104,7 +147,14 @@ def fit_facts(
         logic=flow,
         callee_adapters=callee_adapters,
     )
-    lines = facts.splitlines()
+    return FittedFacts(cut_lines(facts, budget_chars) + tail, True, True)
+
+
+def cut_lines(text: str, budget_chars: int) -> str:
+    """The first whole lines of `text` that fit, and a line saying how many were left out."""
+    if len(text) <= budget_chars:
+        return text
+    lines = text.splitlines()
     kept: list[str] = []
     used = 0
     reserve = 120
@@ -115,7 +165,7 @@ def fit_facts(
         used += len(line) + 1
     omitted = len(lines) - len(kept)
     kept.append(f"... ({omitted} more lines omitted to fit the model's context window)")
-    return "\n".join(kept) + tail, True
+    return "\n".join(kept)
 
 
 def unknown_names(text: str, facts: str) -> list[str]:

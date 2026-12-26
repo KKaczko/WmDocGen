@@ -36,10 +36,6 @@ ConditionValues = Literal["included", "excluded"]
 SqlShown = Literal["included", "excluded"]
 JdbcFindingKind = Literal["fact", "inferred", "risk", "unknown", "not-read"]
 SqlTextState = Literal["included", "withheld", "excluded", "absent"]
-Certainty = Literal["observed", "derived", "possible", "unknown"]
-OriginBasis = Literal[
-    "flow-xml", "is-rule", "callee-signature", "service-signature", "caller-pipeline", "limit"
-]
 FlowStepKind = Literal[
     "sequence",
     "try",
@@ -53,9 +49,8 @@ FlowStepKind = Literal[
     "call",
     "transformer",
     "exit",
+    "none",  # a remark: nothing runs, the step fails
 ]
-CallReach = Literal["normal", "conditional", "failure-path", "unreachable"]
-Feasibility = Literal["possible", "conditional", "unresolved"]
 
 
 class ContractModel(BaseModel):
@@ -89,7 +84,8 @@ class Disclosure(ContractModel):
     notes: Literal["excluded"] = "excluded"
     descriptions: DescriptionsShown
     withheld_strings: int
-    # Case labels (branch condition values) in flows/: shown unless the build excludes them.
+    # Case labels (branch condition values) in flows/ and entries/: shown unless the build
+    # excludes them.
     condition_values: ConditionValues = "included"
     # JDBC adapter SQL templates (owner decision, M15 extension): shown unless excluded.
     sql: SqlShown = "included"
@@ -146,11 +142,24 @@ class SearchTable(ContractModel):
     uses: list[TableUse]
 
 
+class SearchEntry(ContractModel):
+    """A trigger or exposed service, with what it listens to or how it is exposed."""
+
+    id: str
+    name: str
+    package: str
+    kind: str
+    label: str
+    description: DescriptionState
+    purpose: str | None = None
+
+
 class SearchIndex(ContractModel):
     contract: ContractVersion = CONTRACT
     services: list[SearchService]
     packages: list[SearchPackage]
     tables: list[SearchTable] = Field(default_factory=list)
+    entries: list[SearchEntry] = Field(default_factory=list)
 
 
 # --- services/<id>.json ----------------------------------------------------------------------
@@ -253,6 +262,8 @@ class EntryPoint(ContractModel):
     name: list[Segment]
     # From the entry service down to this service, both included.
     path: list[PathStep]
+    # Name of the entry point with a page of its own (`SearchIndex.entries`), if there is one.
+    entry: str | None = None
 
 
 class Effect(ContractModel):
@@ -376,13 +387,27 @@ SectionKey = Literal[
     "areas",
     "entryPoints",
     "systemsAndData",
+    # entry points
+    "comesIn",
+    "whatHappens",
+    "decisions",
+    "failures",
 ]
+
+
+class DescriptionPart(ContractModel):
+    """One part of the detailed flow of a large service."""
+
+    heading: list[Segment]
+    paragraphs: list[list[Segment]] = Field(default_factory=list)
+    items: list[list[Segment]] = Field(default_factory=list)
 
 
 class DescriptionSection(ContractModel):
     key: SectionKey
     paragraphs: list[list[Segment]] = Field(default_factory=list)
     items: list[list[Segment]] = Field(default_factory=list)
+    parts: list[DescriptionPart] = Field(default_factory=list)
 
 
 class Description(ContractModel):
@@ -393,6 +418,10 @@ class Description(ContractModel):
     detail: str | None = None
     # Names the model used that the facts do not contain (`describe --keep-unverified`).
     unverified_names: list[str] = Field(default_factory=list)
+    # A draft kept although it does not match the facts (what is wrong is in the file).
+    facts_mismatch: bool = False
+    # The facts changed after the text was written or approved.
+    facts_changed: bool = False
     sections: list[DescriptionSection] = Field(default_factory=list)
 
 
@@ -431,112 +460,36 @@ class FlowRef(ContractModel):
 
 
 # --- flows/<id>.json --------------------------------------------------------------------------
-# The conditional flow of one FLOW service. Python derives every fact and writes every text
-# (the same wording as the service pages); the app only shows them. Ids: D1 decisions, D1.c2
-# cases, C3 calls, E1 EXIT steps, in the order they appear in the FLOW.
+# How one FLOW service runs, in plain words. Python derives every fact and writes every text
+# (`render.flow_outline`, the same words as the service pages); the app only shows them.
 
 
 class FlowStep(ContractModel):
-    """One step of the FLOW outline."""
+    """One step, with the steps inside it."""
 
     kind: FlowStepKind
-    ref: str | None = None
     text: list[Segment]
     target_id: str | None = None  # a call to an analysed service
     never: bool = False  # the step never runs
     children: list[FlowStep] = Field(default_factory=list)
 
 
-class FlowCase(ContractModel):
-    id: str
-    condition: list[Segment]
-    calls: list[Segment]
-    ends: list[Segment]
-    notes: list[Segment]
-    never: bool
-
-
-class FlowOrigin(ContractModel):
-    """One way a decision field may have got its value, as a chip: what, how sure, why."""
-
-    text: list[Segment]
-    certainty: Certainty
-    basis: OriginBasis
-    # The unconfirmed rules it rests on, as `flow_semantics.assumption_label` names them.
-    assumptions: str | None = None
-    evidence: SourceRef | None = None
-    # 0 for an origin of the field; 1.. for where a copied field comes from, under `copied`.
-    depth: int = 0
-    copied: str | None = None
-
-
-class FlowField(ContractModel):
-    """Where one field a decision tests may come from."""
+class FlowSource(ContractModel):
+    """A field some decision tests, and where its value may come from."""
 
     path: str
-    summary: list[Segment]
-    origins: list[FlowOrigin]
-    origins_hidden: int
-    notes: list[list[Segment]]
-
-
-class FlowDecision(ContractModel):
-    id: str
-    heading: list[Segment]
-    evaluated_when: list[Segment] | None = None
-    in_loop: bool
-    notes: list[list[Segment]]
-    cases: list[FlowCase]
-    cases_hidden: int
-    no_match: list[Segment] | None = None
-    fields: list[FlowField]
-    fields_hidden: int
-    unfollowed: list[list[Segment]]
-
-
-class FlowCall(ContractModel):
-    id: str
-    target: str
-    target_id: str | None = None
-    how: Literal["step", "transformer"]
-    runs_when: list[Segment]
-    certainty: Certainty
-    assumptions: str | None = None
-    reach: CallReach
-
-
-class FlowScenarioRow(ContractModel):
-    id: str
-    conditions: list[Segment]
-    calls: list[Segment]
-    ends: list[Segment]
-    depends_on: list[Segment]
-    feasibility: Feasibility
-    assumptions: str | None = None
-
-
-class FlowScenarioTable(ContractModel):
-    decisions: list[str]
-    rows: list[FlowScenarioRow]
-    # Cut short, decisions left out, outcomes ruled out (never with a literal value).
-    notes: list[list[Segment]]
+    text: list[Segment]
 
 
 class FlowView(ContractModel):
     contract: ContractVersion = CONTRACT
     service_id: str
-    outline: list[FlowStep]
-    outline_hidden: int
-    decisions: list[FlowDecision]
-    decisions_hidden: int
-    calls: list[FlowCall]
-    calls_hidden: int
-    exits: list[list[Segment]]
-    exits_hidden: int
-    never_run: list[list[Segment]]
-    never_run_hidden: int
-    scenarios: list[FlowScenarioTable]
-    scenario_notes: list[list[Segment]]
+    intro: str
+    steps: list[FlowStep]
+    steps_hidden: int
+    sources_intro: str
+    sources: list[FlowSource]
+    sources_hidden: int
     limits: list[list[Segment]]
 
 
@@ -592,6 +545,34 @@ class PackageDetail(ContractModel):
     overview: Description | None = None
 
 
+# --- entries/<id>.json ------------------------------------------------------------------------
+
+
+class EntryLine(ContractModel):
+    depth: int  # 0 for a top-level line; deeper lines belong to the line above them
+    text: list[Segment]
+
+
+class EntrySection(ContractModel):
+    key: str
+    heading: str
+    lines: list[EntryLine]
+
+
+class EntryDetail(ContractModel):
+    """What happens when work arrives at one trigger or exposed service."""
+
+    contract: ContractVersion = CONTRACT
+    id: str
+    name: str
+    kind: str
+    label: list[Segment]
+    package: PackageRef
+    description: Description | None = None
+    # Facts of the tool, in reading order; conditions as written, never evaluated.
+    sections: list[EntrySection]
+
+
 class SkippedPackage(ContractModel):
     name: str
     reason: str
@@ -639,6 +620,7 @@ def contract_schema() -> dict[str, Any]:
             (FlowView, "serialization"),
             (GraphData, "serialization"),
             (PackageDetail, "serialization"),
+            (EntryDetail, "serialization"),
             (ServerOverview, "serialization"),
         ],
         by_alias=True,

@@ -22,10 +22,17 @@ callees on the right.
 - The settings live in the URL (`depth`, `dir`, `builtins`, `limit`, `view`), so Back restores
   them and a link can be shared.
 
-The home page shows the server overview (when an approved one exists), counts, how much
-was analysed and described, every package, and the packages left out of the analysis.
-A package page shows its overview, its services (filter by name or type), its entry points
-(services that work reaches from outside the package, and from where), the packages it
+**Entry points** (`#/e`) are where to start reading: every trigger, REST or SOAP endpoint,
+declared process start and service that `entryPoints` in the configuration declares, with what it listens to or how it is exposed. Each has a page
+(`#/e/<name>`) with its description and the facts behind it: what comes in, what runs in which
+order and under which conditions, the decisions, the data and systems touched, and what happens
+on an error. Search finds them by name, queue, topic or path.
+
+The home page shows the server overview (when an approved one exists), counts, a link to the
+entry points, how much was analysed and described, every package, and the packages left out of
+the analysis.
+A package page shows its overview, its services (filter by name or type), its triggers and
+endpoints, the services reached from outside (services that work reaches from outside the package, and from where), the packages it
 calls into and is called from, and the data and systems its own services touch.
 
 ## Using it
@@ -49,7 +56,9 @@ wm-doc explorer serve out/explorer
   comments and Notes are never shown.
 - `--condition-values include` (default) shows branch condition values (case labels, under the
   free-text policy) in the conditional flow, as the service pages do; `exclude` shows every
-  condition as withheld (the facts stay the same) and drops case labels from step names.
+  condition as withheld (the facts stay the same) and drops case labels from step names. It
+  covers the facts of entry-point pages too. Description text is not changed by it: a
+  description may name case values, so also choose what `--descriptions` shows.
 - The output folder must be outside the packages folder; analysed packages are never written.
 - Browsers do not load the app from `file://`, so serve the folder: `wm-doc explorer serve`
   (loopback only by default) or any static web server. On a loopback address `serve` answers
@@ -64,12 +73,13 @@ The app reads only these files, never `analysis.json`:
 | File | Content |
 | --- | --- |
 | `data/manifest.json` | contract version, generator, dataset kind and label, disclosure settings, counts, content digest |
-| `data/search.json` | every service (ID, name, package, kind, analysis level, description state, purpose line), package, and database table with the JDBC adapter services that read or write it |
+| `data/search.json` | every service (ID, name, package, kind, analysis level, description state, purpose line), package, entry point (name, kind, what it listens to, description state, purpose line), and database table with the JDBC adapter services that read or write it |
 | `data/graph.json` | every call as `[from, to, relation, count]` between services (indexes into `services`, in `search.json` order) and other targets (built-in, outside, unresolved, dynamic); loaded on the first graph view |
 | `data/overview.json` | the server overview description and the packages left out of the analysis |
 | `data/packages/<id>.json` | one package: services, entry points, calls into and from other packages, own data effects, overview |
+| `data/entries/<id>.json` | one trigger or exposed service: its description and the facts of its entry-point page as sections of lines with a depth (`wm_doc.entrypoints`) |
 | `data/services/<id>.json` | one service: identity, analysis coverage and findings, source path, signature, calls with status and evidence, callers, entry points, data effects (with how each is known), document types used, adapter configuration, description, and `flow` (counts) when a conditional flow exists |
-| `data/flows/<id>.json` | the conditional flow of a FLOW service with decisions, EXITs or TRY/CATCH: an outline with ids (D1, D1.c2, C3, E1), the decisions with their cases and where the fields they test come from (each origin with certainty, basis and evidence), calls by condition, EXITs, steps that never run and scenarios; loaded when the reader opens the section |
+| `data/flows/<id>.json` | how a FLOW service with decisions, EXITs or TRY/CATCH runs: nested steps in plain words, in order, and where the values it decides on may come from; no ids of the analysis; loaded when the reader opens the section |
 
 - Models: `src/wm_doc/explorer/contract.py`. JSON Schema:
   `docs/contracts/explorer.v1.schema.json` (`uv run python -m wm_doc.explorer.contract`).
@@ -120,18 +130,23 @@ The app reads only these files, never `analysis.json`:
   `wm-doc explorer build --sql exclude` leaves every SQL text out (`Disclosure.sql`) and keeps
   the tables, parameters and findings. The app shows the SQL as plain text in a `<pre>`; other
   templates show "decoded, not interpreted". `hypotheses` names unconfirmed binary readings.
-- The conditional flow (`src/wm_doc/explorer/flow.py`) is computed in Python like the
-  Decisions section of a service page (`flow_logic`, `flow_lineage`, `flow_scenarios`) and
-  uses its wording (`render/flow_markdown.py`); the app only shows it. Limits: 1,500 outline
-  steps, 40 decisions, 100 calls, then "and N more"; a slow test keeps a flow file under
-  200 KB.
+- "How it runs" (`src/wm_doc/explorer/flow.py`) is the view of the "How It Runs" section of a
+  service page (`render/flow_outline.py`, from `flow_logic` and `flow_lineage`), computed and
+  worded in Python; the app only shows it. Fixed values a service sets are never named.
+  Limits: 1,500 steps and 120,000 bytes of steps, then "and N more"; a slow test keeps a flow
+  file under 200 KB. Decisions with ids, rules, certainty and scenarios are on `--verbose`
+  service pages only.
+- The detailed flow of a large service has parts (`DescriptionSection.parts`), each with a
+  heading, a summary and its steps.
 - Text is a list of plain segments (`text`, or `code` with the ID of the analysed service it
   names exactly); it is never HTML or Markdown. Model and human text (descriptions, finding
   messages, purpose lines) passes the disclosure scan; text that fails it is withheld and
   counted in `manifest.disclosure.withheldStrings`.
 - Description states match `wm-doc status`: approved, stale (approved, facts changed),
   draft, edited. Only the Purpose, Usage, What it does to data, Main steps, Detailed flow and
-  Error handling sections are exported.
+  Error handling sections are exported, and the sections the tool writes for overviews and entry
+  points. `factsMismatch` marks a draft kept although it does not match the facts, `factsChanged` a
+  text older than its facts.
 - Optional fields and vocabulary values may be added within v1; removing or renaming anything
   is v2. The app shows an
   error page for another contract version.

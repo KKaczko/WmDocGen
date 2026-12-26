@@ -14,6 +14,7 @@ def render_documentation_index(
     catalogue_path: str | None = None,
     packages_section: str | None = None,
     server_section: str | None = None,
+    entries_section: str | None = None,
 ) -> str:
     graph_assets = graph_assets or []
     lines = [
@@ -25,6 +26,7 @@ def render_documentation_index(
         ),
         "",
         *([server_section] if server_section else []),
+        *([entries_section] if entries_section else []),
         "## Generated Inventory",
         "",
         "| Area | Count |",
@@ -109,6 +111,13 @@ database product, database name and transaction type are read, never the server,
 password. Of a trigger, the kind, the destinations or document types it listens to and the
 services it calls are read; filters, execution users and processing settings are not.
 
+Entry points are the triggers, REST v1 handlers, services that a descriptor or another artifact
+names, the process starts declared in `processes.yml`, and the services the documentation owner
+declares under `entryPoints` in the configuration. That a descriptor names a service is a fact;
+whether it exposes the service or calls out through it is not read. What starts a service that
+the owner declared is not known. The page of an entry point follows calls three levels down and
+lists the calls that matter, not every helper.
+
 Service summaries are synthesised deterministically from the signature, the ordered call
 occurrences and the platform effect catalog. They restate analysed facts and never infer
 business meaning. Platform (`pub.*` / `wm.*`) services are labelled from a fixed catalog of
@@ -131,6 +140,7 @@ def write_documentation_index(
     catalogue_path: str | None = None,
     packages_section: str | None = None,
     server_section: str | None = None,
+    entries_section: str | None = None,
 ) -> Path:
     path = output_dir / "index.md"
     path.write_text(
@@ -140,6 +150,7 @@ def write_documentation_index(
             catalogue_path=catalogue_path,
             packages_section=packages_section,
             server_section=server_section,
+            entries_section=entries_section,
         ),
         encoding="utf-8",
     )

@@ -8,7 +8,7 @@ import type {
   JdbcFinding,
   JdbcInfo,
 } from "../contract";
-import { tablePath } from "./labels";
+import { entryPath, tablePath } from "./labels";
 import { PathChain, RichText } from "./RichText";
 import { SectionHeading } from "./SectionHeading";
 
@@ -47,6 +47,16 @@ export function EntryPointsSection({
                 <tr key={`${entry.kind}-${String(index)}`}>
                   <td>
                     <RichText segments={entry.name} />
+                    {entry.entry !== null ? (
+                      <div className="small">
+                        <Link
+                          to={entryPath(entry.entry)}
+                          aria-label={`What happens: ${entry.entry}`}
+                        >
+                          What happens
+                        </Link>
+                      </div>
+                    ) : null}
                   </td>
                   <td>{entry.kind}</td>
                   <td>

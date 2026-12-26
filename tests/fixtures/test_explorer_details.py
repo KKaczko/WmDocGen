@@ -21,7 +21,12 @@ from wm_doc.explorer.synthetic import (
     write_demo_descriptions,
     write_demo_packages,
 )
-from wm_doc.explorer.text import TextGuard, narrative_blocks
+from wm_doc.explorer.text import (
+    NarrativeBlock,
+    NarrativeSection,
+    TextGuard,
+    narrative_blocks,
+)
 from wm_doc.explorer.write import render_data_files
 from wm_doc.ir import AnalysisResult
 from wm_doc.render.service_markdown import render_service_markdown
@@ -208,9 +213,15 @@ def test_entry_points_and_effects_link_analysed_services(built: dict[str, bytes]
         {"name": "orders.db:insertOrder", "id": _detail(built, "orders.db:insertOrder")["id"]}
     ]
     cancel = _detail(built, "orders.api:cancelOrder")["entryPoints"]
-    # orders.api:processOrder (no callers) also calls it.
-    assert [e["kind"] for e in cancel] == ["JMS trigger", "service with no callers"]
+    # orders.api:processOrder, started by a messaging trigger, also calls it.
+    assert [e["kind"] for e in cancel] == ["JMS trigger", "webMethods messaging trigger"]
     assert cancel[1]["path"][0]["name"] == "orders.api:processOrder"
+    # Each of them has a page of its own.
+    assert [e["entry"] for e in (entry, *cancel)] == [
+        "orders.rest.order:_post",
+        "orders.triggers:onOrderCancelled",
+        "orders.triggers:onOrderReceived",
+    ]
     documents = detail["documents"]
     assert {"name": "orders.docs:Order", "role": "input", "resolved": True} in documents
 
@@ -342,8 +353,26 @@ def test_narrative_blocks_keep_known_sections_only() -> None:
         "2. Second\n\n## Designer comment\n\n```text\nsecret stuff\n```\n\n## Mine\n\nextra\n"
     )
     assert narrative_blocks(narrative) == [
-        ("purpose", ["Does a thing. On two lines."], []),
-        ("mainSteps", [], ["First more", "Second"]),
+        NarrativeSection("purpose", NarrativeBlock("", ["Does a thing. On two lines."], []), []),
+        NarrativeSection("mainSteps", NarrativeBlock("", [], ["First more", "Second"]), []),
+    ]
+
+
+def test_narrative_blocks_keep_the_parts_of_a_large_flow() -> None:
+    narrative = (
+        "## Detailed flow\n\n### Part 1: Reading\n\nReads it.\n\n1. One\n2. Two\n\n"
+        "### Part 2\n\n1. Three\n\n## Error handling\n\nNone.\n"
+    )
+    assert narrative_blocks(narrative) == [
+        NarrativeSection(
+            "detailedFlow",
+            NarrativeBlock("", [], []),
+            [
+                NarrativeBlock("Part 1: Reading", ["Reads it."], ["One", "Two"]),
+                NarrativeBlock("Part 2", [], ["Three"]),
+            ],
+        ),
+        NarrativeSection("errorHandling", NarrativeBlock("", ["None."], []), []),
     ]
 
 

@@ -15,6 +15,11 @@ M15 (owner approval, 2026-11-25): JDBC DynamicSQL and CustomSQL adapter services
 the real IS 10.15 samples; see "JDBC adapter services (M15)". M15 extension (owner decision,
 2026-11-25): unconfirmed long-encoding readings, SQL in the Explorer and in callers' prompts.
 Review of the JDBC branch (owner request, 2026-12-22): its corrections are part of M15 below.
+Owner decisions after M15: a glossary and entry-point descriptions (2026-12-22), entry points
+declared with patterns (2026-12-23), see "Glossary and entry points"; FLOW text without ids for
+readers and large services described in parts (2026-12-23), see "FLOW text for readers"; when
+descriptions are written again and what happens to refused answers (2026-12-23), see "Writing
+descriptions again".
 
 ## Pipeline and modules
 
@@ -51,14 +56,18 @@ Review of the JDBC branch (owner request, 2026-12-22): its corrections are part 
   callee-first ordering (Tarjan SCC), context fitting and the name-grounding check.
 - Descriptions (`service_docs.py`, `describer.py`, `disclosure.py`): description files, the
   describe/approve/status/export workflow, the shared validated model call (`AnswerSpec`,
-  `ModelSession`), and the disclosure scan for model text.
+  `ModelSession`), and the disclosure scan for model text. Large FLOW services are split and
+  described in parts (`flow_parts.py`, `describe_parts.py`).
+- Glossary (`glossary.py`) and entry points (`entrypoints.py`, `entrypoint_docs.py`,
+  `render/entry_markdown.py`; `drafting.py` holds what overviews and entry points share): see
+  "Glossary and entry points".
 - Overviews (`overviews.py`, `render/package_markdown.py`): deterministic package facts
   (entry points, services, own data effects, calls between packages), package pages, and the
   package and server overview files written by `overview`.
 - Analysis cache (`analysis_cache.py`): reuses the last `AnalysisResult` of a packages
-  directory while the tool version, the adapter and SQL reading versions
-  (`ADAPTER_READING_VERSION`, `SQL_ANALYSIS_VERSION`: raise them with every change to what is
-  read), configuration, `processes.yml` and every file's path, size and mtime are unchanged. Per-service call graphs (`render/service_graph.py`) are
+  directory while the code that reads packages (`code_version.py`: the source of
+  `analysis.py` and every module it imports, so no version has to be raised by hand),
+  configuration, `processes.yml` and every file's path, size and mtime are unchanged. Per-service call graphs (`render/service_graph.py`) are
   written only when `--render-graphs` asks for images.
 - Providers (`ollama_provider.py`, `openai_compatible_provider.py`, `provider_probe.py`).
 - Rendering (`render/`), `stats.py`, `shapes.py`, `scope_analysis.py` (focused publication).
@@ -68,7 +77,8 @@ Review of the JDBC branch (owner request, 2026-12-22): its corrections are part 
 - Explorer (`explorer/`, app source in `explorer-ui/`): see "Explorer".
 - Conditional FLOW logic (`flow_semantics.py`, `flow_paths.py`, `flow_logic.py`,
   `flow_lineage.py`, `flow_scenarios.py`, `flow_writes.py`, `flow_callers.py`): see
-  "Conditional FLOW logic". Tests build FLOW
+  "Conditional FLOW logic". `render/flow_outline.py` words it for readers,
+  `render/flow_markdown.py` writes the technical view of `--verbose` pages. Tests build FLOW
   services with `tests/support/flowxml.py` (test-only; `samples/` stays read-only).
 
 ## Contracts
@@ -88,15 +98,19 @@ Review of the JDBC branch (owner request, 2026-12-22): its corrections are part 
   An approved narrative, or one whose text differs from `text_hash`, is never overwritten. No
   timestamps. Package and server overviews use the same format at `<Package>/_package.md`
   (`service: package:<Package>`) and `_server.md` (`service: server`); their facts hash covers
-  the package or server facts without the Purpose lines sent as context.
-- Model use is limited to `describe` and `overview`: one service, package or the server per
-  prompt, sized to `--num-ctx`; every
+  the package or server facts without the Purpose lines sent as context. Entry points use it at
+  `<Package>/_entrypoints/<namespace folders>/<name>.md` (`service: entry:<full name>`).
+- Model use is limited to `describe`, `entrypoints` and `overview`: one service (or one part of
+  a large one), entry point, package or the server per prompt, sized to `--num-ctx`; every
   identifier-shaped name in the answer must occur in the facts sent; the disclosure scan must pass;
-  one corrective retry; otherwise the answer is rejected. Only validated drafts are cached.
+  one corrective retry; otherwise the answer is rejected. Only validated drafts are cached; of a
+  refused answer only the kind of problem is kept.
   Owner decision (M12): with `describe --keep-unverified`, an answer that passes the disclosure
   scan but still names things outside the facts after the retry is written as a draft marked
-  `unverified_names` (front matter and a notice); it is never cached, is asked again on the
-  next run, is not used as callee context, and approving it clears the mark.
+  `unverified_names` (front matter and a notice); it is never cached, is not used as callee
+  context, and approving it clears the mark. Changed by the owner (2026-12-23): the option is
+  there for `entrypoints` and `overview` too, takes effect only where no good text exists, and
+  such a draft is no longer asked again on every run; see "Writing descriptions again".
   Owner decision (M12): `describe --detail brief|standard|thorough|deep` sets how much is
   written (thorough adds one request when the detailed flow leaves out calls that matter)
   and deep lets the model think first (only the final answer is read, the reasoning is never
@@ -253,7 +267,8 @@ Review of the JDBC branch (owner request, 2026-12-22): its corrections are part 
 - The logic is derived core facts computed on demand (like `effects.py`), never stored in
   `analysis.json`. Every derived fact carries a certainty (observed, derived, possible,
   unknown), a basis, and the id of the IS rule it rests on (`flow_semantics.py`, documented in
-  `docs/flow-semantics.md`); conclusions resting on an assumed rule are shown as assumptions.
+  `docs/flow-semantics.md`); `--verbose` pages show conclusions resting on an assumed rule as
+  assumptions, the reader's view leaves rules and certainty out.
 - Rule statuses follow the owner's audit of the IBM 10.15 documentation (2026-10-27):
   documented rules are cited by id, assumed ones as "assumption S#"; no rule is verified until
   the owner runs the checklist. Pages never write a status by hand: every citation comes from
@@ -282,7 +297,8 @@ Review of the JDBC branch (owner request, 2026-12-22): its corrections are part 
   transformer outputs, overwrite-off sets, declared callee outputs, `clearPipeline` (its
   `preserve` list may come from the pipeline) and lines with uninterpreted attributes keep the
   earlier ones possible.
-- Scenarios (`flow_scenarios.py`, the `### Scenarios` part of the Decisions section) combine
+- Scenarios (`flow_scenarios.py`, the `### Scenarios` part of the Decisions section, computed
+  for `--verbose` pages only) combine
   decisions only along data dependencies (an origin of a later decision's field runs only in
   some cases of an earlier one, or it carries a response of a call there), one table per chain
   of at most 4 decisions and at most 32 scenarios, then a "cut short" marker; independent
@@ -293,8 +309,8 @@ Review of the JDBC branch (owner request, 2026-12-22): its corrections are part 
   may skip also gets "not reached". An outcome is ruled out only when a unique observed included
   literal (no surrounding blanks) differs from a value label; never by a match (labels are
   trimmed when parsed), patterns, expressions, withheld labels or hidden literals.
-- Description files show the decisions and their origins under `### Decisions` in the facts
-  block (refreshed on every run, not part of the facts hash).
+- Description files show how the flow runs under `### How it runs` in the facts block
+  (refreshed on every run, not part of the facts hash); see "FLOW text for readers".
 - Stage 7 (`flow_writes.py`, `flow_callers.py`), conservative facts across services:
   - Write summaries (`compute_pipeline_writes`, bottom-up over `callgraph.summary_order`): the
     pipeline fields a fully analysed FLOW or Java service may write or drop, with its invoked
@@ -313,14 +329,14 @@ Review of the JDBC branch (owner request, 2026-12-22): its corrections are part 
     it, and a switch-mode decision outside a loop that compares the field as it arrives with
     value, empty, `$null` or `$default` cases only, leaves only the matching case, `$default`
     or none (S1, S2, S6, S7). Never from patterns, expressions, withheld labels or loops; no
-    transitive composition. Service pages show "What its callers pass" and the decision
-    inputs; nothing is stored.
+    transitive composition. `--verbose` service pages show "What its callers pass" and the
+    decision inputs; nothing is stored.
 - Stage 6 (Explorer, `explorer/flow.py`): a FLOW service with decisions, EXITs or TRY/CATCH
-  gets `ServiceDetail.flow` (counts) and a lazy `flows/<id>.json` (`FlowView`): outline (at most
-  1,500 steps), decisions with cases and field origins (certainty, basis, evidence), calls by
-  condition, EXITs, steps that never run, scenarios. Python computes and words everything
-  through `render.flow_markdown` (`origin_text`/`ruled_text` with `literals=False`: MAPSET
-  literals are never exported); every text passes `TextGuard` as prose.
+  gets `ServiceDetail.flow` (counts) and a lazy `flows/<id>.json` (`FlowView`): the steps in
+  plain words (at most 1,500 steps and 120,000 bytes, then "and N more") and where the tested
+  fields may come from. Since 2026-12-23 it holds no ids, certainty, decision tables or
+  scenarios. Python computes and words everything through `render.flow_outline`
+  (`literals=False`: MAPSET literals are never exported); every text passes `TextGuard` as prose.
   `explorer build --condition-values exclude` (`Disclosure.conditionValues`) shows every case
   label as withheld from the same facts and strips case labels from step names. The app
   (`ConditionalFlowSection`) renders nested lists and `<details>`, never links inside a
@@ -355,6 +371,88 @@ Review of the JDBC branch (owner request, 2026-12-22): its corrections are part 
 - Plan: stage 0 foundations; 1 call conditions and a Decisions section; 2 decision-variable
   lineage; 3 scenarios; 4 AI prompt and structured validation; 5 disclosure hardening
   (`analysis.v12`); 6 Explorer conditional flow; 7 conservative cross-service facts.
+
+## FLOW text for readers (owner decision, 2026-12-23)
+
+- The ids of the control model (`D1`, `D1.c2`, `C3`, `E1`) are a language between the tool and
+  the model. They stand in the `describe` prompt, in the model's answer and in the checks, and
+  never in what a reader sees: description files, default service pages, the Explorer. Do not
+  bring them back there. The one exception is the technical `## Decisions` section of
+  `--verbose` pages, which also cites rules and certainty.
+- `render/flow_outline.py` is the one reader's view: the steps in the order they run, in plain
+  words, with their conditions as written, then where the tested values may come from. Service
+  pages (`## How It Runs`, default and verbose), the facts block and the Explorer all use it,
+  so they say the same.
+- In a description the tool writes conditions in words (`flow_answers.item_texts`) and replaces
+  an id the model copied into its text by the name it stands for (`name_ids`).
+  `service_docs.without_flow_ids` drops the `(D1)` older drafts carry: in unedited drafts on
+  the next `describe`, without the model; elsewhere only when they are shown.
+- Large services: a FLOW service with more than 20 calls that matter (`flow_parts.LARGE_CALLS`),
+  or whose steps would be cut to fit the prompt, is described in parts, except with `brief`.
+  `flow_parts.split_steps` cuts between steps, never right after a heading; `describe_parts`
+  asks once per part and once for the whole, and the file has `### Part N` headings under
+  `## Detailed flow`. Each part passes the same checks, limited to its own ids. A rejected part
+  is written by the tool and says so; a provider failure stops the service, and the accepted
+  parts stay in the cache.
+- Prompts, cache keys and facts hashes of services that are not described in parts stay
+  unchanged.
+- A UML-like diagram of a flow is a later add-on, only when the owner asks for it: drawn from
+  the facts, not by the model.
+
+## Glossary and entry points (owner decisions, 2026-12-22 and 2026-12-23)
+
+- Glossary (`--glossary FILE` for `describe`, `entrypoints`, `overview`; example in
+  `examples/glossary.yml`): the owner's meanings of abbreviations and domain names. A prompt
+  gets only the terms that occur in its facts (at most 40); without one it is unchanged.
+  Meanings are context for wording, never facts, and not part of any facts hash. A draft
+  records `glossary_hash`; a run with a glossary writes unedited drafts again when it differs.
+- Entry points (`wm-doc entrypoints`): one description per trigger and per service that
+  something exposes (a legacy REST v1 handler, a REST or SOAP descriptor or another artifact
+  naming it, `processes.yml`) or that the owner declares. It says what comes in, what happens in
+  order across every service the work passes through, the decisions, the systems touched and
+  what happens on a failure. A service that merely has no caller is not an entry point.
+- Declared entry points (`entryPoints` in the configuration): `packages`, `services` and
+  `exclude` patterns with `*`, matched without case. A package pattern takes the FLOW services
+  of those packages that no analysed service calls and no trigger starts; a service pattern
+  takes any FLOW or Java service it matches. This is the owner's statement, not a fact read
+  from a name, and pages say so. It is not part of the analysis or its cache key.
+- The facts are computed on demand (`entrypoints.EntryPointReader`), never stored in
+  `analysis.json`. The site (`entry-points.md`, `entry-points/`) and the Explorer
+  (`data/entries/`) show them with or without a model-written text.
+
+## Writing descriptions again (owner decision, 2026-12-23)
+
+- Most descriptions stay drafts, because nobody reviews them. So the automatic checks are what
+  protects a text, and the same rules hold for services, entry points and overviews.
+  `refresh.py` is the one place that decides (`draft_need`); `describer.py` and `drafting.py`
+  only follow it.
+- A normal run asks the model only for a missing description, changed facts, a draft that did
+  not pass the checks, or other glossary meanings. Another model, detail level, prompt,
+  instructions or wm-doc version never start a rewrite by themselves; the run reports how many
+  drafts are older (`is_older`: `model`, `detail` and `written_with` in the front matter).
+- Wider runs, at most one at a time: `--update-drafts` (only older drafts, cached answers
+  count), `--regenerate` (a clean generation: every unedited draft with new answers, once per
+  `generation_id`, so the same command continues an interrupted run, also between the parts of a
+  large service) and `--redo-drafts` (all unedited drafts, cache allowed). Approved and edited
+  texts are never rewritten by any of them.
+- A refused question is remembered next to the answer cache (`<key>.refused.json`) and not asked
+  again until the prompt, model, detail level or `checks_version` changes, or `--refresh` is
+  given. `--keep-unverified` asks again once when there is no draft that passed. Never store what
+  the refused answer said, not even its invented names.
+- A draft that passed the checks is never replaced by an answer that did not while its facts are
+  unchanged, whatever the options (`is_good`; outcome `KEPT`, `kept_against` in the front matter
+  so that this recipe does not make it "older" again). Nor is the text of a large service by one
+  with more parts written by the tool (`ServiceDoc.tool_parts`).
+- A text older than its facts says so: `DocState.DRAFT_STALE` and `EDITED_STALE` in `status` and
+  the catalogue, a notice in the file and on the page, `factsChanged` in the Explorer.
+- `_rejected.json` in the descriptions folder lists what is left without a good text because its
+  answer was refused: reason, model, detail and recipe. `status` shows it, and `--rejected`
+  selects exactly these, the marked drafts and large services with parts written by the tool,
+  for a run with a stronger model.
+- `--dry-run` counts what would be written and why, never asks the model and writes no file; it
+  works without the model server, then without recognising cached answers.
+- `make docs`, `docs-preview`, `docs-update`, `docs-regenerate` and `docs-rejected` run the three
+  commands in their order for `PACKAGE=` or `ALL=1`.
 
 ## Out of scope without explicit owner approval
 

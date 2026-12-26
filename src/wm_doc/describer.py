@@ -6,15 +6,16 @@ For each selected service, in call-graph order:
    :mod:`wm_doc.effects`), declared external systems, developer step comments.
 2. If the service already has a description that is approved or was edited by hand, only
    its facts block is refreshed. An unedited draft whose facts are unchanged is kept too,
-   unless `redo_drafts` is set.
+   unless a wider run was asked for (see :mod:`wm_doc.refresh`).
 3. Otherwise a local model drafts the narrative, using the Purpose lines of the services
    it calls (approved text first, then drafts) as context. Every name in the answer must
    appear in the facts, and the text must pass the disclosure scan; one corrective retry
    is allowed. The file is written as soon as the draft validates, so an interrupted run
    loses at most the service in progress, and the next run continues from the files.
 
-Only validated drafts are cached (by a hash of the exact prompt and model). Raw prompts and
-responses are never stored.
+Only validated drafts are cached (by a hash of the exact prompt and model). For an answer that
+was refused only the kind of problem is remembered, so the same question is not asked on every
+run. Raw prompts and responses are never stored.
 """
 
 from __future__ import annotations
@@ -26,10 +27,11 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from wm_doc.builtins import BuiltinFamily, builtin_effect, is_builtin_name
 from wm_doc.callgraph import summary_order
@@ -47,13 +49,23 @@ from wm_doc.flow_answers import (
     coverage_call_ids,
     decisions_block,
     flow_item,
-    item_text,
+    item_texts,
     logic_json,
+    name_ids,
+    readable_problem,
     strip_ids,
 )
 from wm_doc.flow_lineage import compute_flow_lineage
 from wm_doc.flow_logic import FlowLogic, compute_flow_logic
+from wm_doc.flow_parts import LARGE_CALLS
 from wm_doc.flow_writes import PipelineWrites, compute_pipeline_writes
+from wm_doc.glossary import (
+    EMPTY_GLOSSARY,
+    GLOSSARY_KEY,
+    Glossary,
+    GlossaryNote,
+    is_outdated,
+)
 from wm_doc.ir import (
     AnalysisResult,
     FlowService,
@@ -75,10 +87,26 @@ from wm_doc.pseudocode import (
     CalleeAdapters,
     callee_adapters_lookup,
     callee_outputs_lookup,
+    flow_step_lines,
     load_flow_comments,
     render_pseudocode,
 )
-from wm_doc.render.flow_markdown import render_decision_facts
+from wm_doc.refresh import (
+    Need,
+    Recipe,
+    Refresh,
+    Rejection,
+    RejectionLog,
+    checks_version,
+    draft_need,
+    generation_id,
+    is_good,
+    is_older,
+    mark_kept,
+    mark_written,
+    short_hash,
+)
+from wm_doc.render.flow_outline import flow_outline, render_flow_facts
 from wm_doc.render.jdbc_markdown import render_jdbc_section
 from wm_doc.render.service_markdown import render_effects_table, render_entry_points_table
 from wm_doc.render.service_summary import adapter_sentence
@@ -97,9 +125,11 @@ from wm_doc.service_docs import (
     iter_docs,
     new_doc,
     read_doc,
+    text_hash,
+    without_flow_ids,
     write_doc,
 )
-from wm_doc.summarizer import DEFAULT_NUM_CTX, fit_facts, unknown_names
+from wm_doc.summarizer import DEFAULT_NUM_CTX, fit_with_detail, unknown_names
 
 DESCRIBE_PROMPT_VERSION = "service-describe-prompt.v4"
 # Room for the detailed flow: up to MAX_DETAILED_STEPS items of a few sentences each.
@@ -175,7 +205,7 @@ _PROMPT_HEAD = (
     "touched`.\n"
     "- steps: three to six short items summarizing the main steps in order.\n"
 )
-_DETAILED_STEPS_INSTRUCTION = (
+DETAILED_STEPS_INSTRUCTION = (
     "- detailed_steps: the whole flow in execution order, one item per call or decision "
     "that matters (as many as needed, at most 30). Each item is an object. `text` says what "
     "happens: which service a call invokes and which system, application, database table, "
@@ -198,7 +228,7 @@ _PROMPT_TAIL = (
     "- designer_comment: plain text of at most 600 characters, without Markdown, for the "
     "service's Comments field in Designer: purpose, main inputs and outputs, and effects."
 )
-USER_PROMPT_TEMPLATE = _PROMPT_HEAD + _DETAILED_STEPS_INSTRUCTION + _PROMPT_TAIL
+USER_PROMPT_TEMPLATE = _PROMPT_HEAD + DETAILED_STEPS_INSTRUCTION + _PROMPT_TAIL
 BRIEF_PROMPT_TEMPLATE = _PROMPT_HEAD + _PROMPT_TAIL
 
 # Adapter and other opaque services have no steps the tool can read. The model words the
@@ -242,6 +272,7 @@ JDBC_PROMPT_TEMPLATE = (
     "- designer_comment: plain text of at most 600 characters, without Markdown, for the "
     "service's Comments field in Designer: purpose, main inputs and outputs, and effects."
 )
+NOT_JSON_NOTE = "the model did not return the expected JSON"
 OPAQUE_ERROR_HANDLING = "Error handling is not analysed for this service type."
 
 RETRY_PROMPT_TEMPLATE = (
@@ -331,6 +362,21 @@ class DescribeOutcome(StrEnum):
     REJECTED = "rejected"
     FAILED = "failed"
     UNVERIFIED = "kept unverified"
+    KEPT = "earlier draft kept (the new answer was rejected)"
+    REJECTED_BEFORE = "rejected before, not asked again"
+    PLANNED = "would be written"  # `--dry-run` only
+
+
+# The model's answer did not pass the checks, now or in an earlier run.
+REFUSED = (DescribeOutcome.REJECTED, DescribeOutcome.REJECTED_BEFORE, DescribeOutcome.UNVERIFIED)
+
+
+class Verdict(NamedTuple):
+    """How one request ended."""
+
+    outcome: DescribeOutcome
+    note: str
+    reason: str = ""  # the kind of problem of a refused answer, without anything it said
 
 
 @dataclass(frozen=True)
@@ -342,17 +388,35 @@ class DescribeOptions:
     cache_dir: Path | None = None
     no_cache: bool = False
     refresh: bool = False
+    # At most one of these; see `refresh.Refresh`.
     redo_drafts: bool = False
+    update_drafts: bool = False
+    regenerate: bool = False
+    # Also ask again about the parts of large services that the tool had to write.
+    rejected: bool = False
+    # Count what a run would do: the model is not asked and no file is written.
+    dry_run: bool = False
     num_ctx: int = DEFAULT_NUM_CTX
     timeout_seconds: int = HTTP_TIMEOUT_SECONDS
     external_systems: ExternalSystemCatalog = EMPTY_CATALOG
     parallel: int = 1
-    # Write a draft whose only problem, after the retry, is a name the facts do not
-    # contain, marked with those names. The disclosure scan is never relaxed.
+    # Where there is no good text to keep, write a draft that failed the checks after the
+    # retry, marked with what is wrong. The disclosure scan is never relaxed.
     keep_unverified: bool = False
     detail: DetailLevel = DetailLevel.STANDARD
     # Extra instructions from the owner (`--instructions`), added to the system prompt.
     instructions: str = ""
+    # What abbreviations and domain names mean (`--glossary`); only terms that occur in the
+    # facts of a prompt are sent with it.
+    glossary: Glossary = EMPTY_GLOSSARY
+
+    @property
+    def mode(self) -> Refresh:
+        if self.redo_drafts:
+            return Refresh.REDO
+        if self.regenerate:
+            return Refresh.REGENERATE
+        return Refresh.UPDATE if self.update_drafts else Refresh.CHANGED
 
 
 @dataclass(frozen=True)
@@ -380,11 +444,44 @@ class DescribeStats:
     # Detailed-flow findings in accepted answers, by rule, for rules the level does not
     # enforce (measured, not rejected).
     flow_counts: dict[str, int] = field(default_factory=dict)
+    # Prompts that carried glossary meanings, and prompts in which some did not fit.
+    glossary_prompts: int = 0
+    glossary_cut: int = 0
+    # Large services described part by part (`describe_parts`), their parts, and the parts the
+    # tool wrote itself because the model's answer was rejected.
+    in_parts: int = 0
+    parts: int = 0
+    parts_by_tool: int = 0
+    # Drafts kept as they are although another model, detail level or prompts wrote them.
+    older: int = 0
+    # `--dry-run`: why each text would be written, the requests that takes, and whether the
+    # model server answered (without it, cached answers cannot be recognised).
+    needs: dict[Need, int] = field(default_factory=dict)
+    planned_requests: int = 0
+    server_checked: bool = True
 
     def add(self, result: DescribeResult) -> None:
         self.counts[result.outcome] = self.counts.get(result.outcome, 0) + 1
         if result.facts_shortened:
             self.shortened += 1
+
+
+@dataclass(frozen=True)
+class Written:
+    """What the model wrote for one service, checked and with names instead of ids."""
+
+    narrative: Narrative | None  # None: rejected or failed
+    outcome: DescribeOutcome
+    note: str | None
+    shortened: bool
+    seconds: float | None  # None when every answer came from the cache
+    unverified: tuple[str, ...] = ()
+    unverified_flow: tuple[str, ...] = ()
+    reason: str = ""  # see `Verdict.reason`
+    # Requests for the whole text, and those still to be sent (`--dry-run`).
+    requests: int = 1
+    planned: int = 0
+    by_tool: int = 0  # parts of a large service the tool wrote after a refused answer
 
 
 ProgressCallback = Callable[[int, int, DescribeResult], None]
@@ -435,17 +532,31 @@ def describe_services(
 
 def open_session(provider: ModelProvider, options: DescribeOptions) -> ModelSession:
     """Check the model once and return a session using the run's options."""
-    check = provider.check(options.model)
-    return ModelSession(
+    digest: str | None = None
+    checked = True
+    try:
+        digest = provider.check(options.model).model_digest
+    except OllamaProviderError:
+        if not options.dry_run:
+            raise
+        checked = False
+    # Only descriptions of services have a detail level.
+    generation = generation_id(options.model, options.detail.value, options.instructions)
+    session = ModelSession(
         provider,
         model=options.model,
-        model_digest=check.model_digest,
+        model_digest=digest,
         num_ctx=options.num_ctx,
         timeout_seconds=options.timeout_seconds,
         cache_dir=None if options.no_cache else options.cache_dir,
         refresh=options.refresh,
         think=options.detail is DetailLevel.DEEP,
+        rejections=RejectionLog(options.docs_dir),
+        generation=generation if options.regenerate else "",
+        dry_run=options.dry_run,
     )
+    session.stats.server_checked = checked
+    return session
 
 
 def _describe_in_parallel(
@@ -575,6 +686,8 @@ def doc_bases(analysis: AnalysisResult, docs_dir: Path) -> dict[str, int]:
 
 STATE_ORDER = (
     DocState.STALE,
+    DocState.EDITED_STALE,
+    DocState.DRAFT_STALE,
     DocState.EDITED,
     DocState.DRAFT,
     DocState.MISSING,
@@ -600,6 +713,8 @@ def render_status(
     states: dict[str, tuple[str, DocState]],
     orphans: list[str],
     overviews: dict[str, DocState] | None = None,
+    entries: dict[str, DocState] | None = None,
+    refused: Mapping[str, Rejection] | None = None,
 ) -> str:
     counts: dict[str, dict[DocState, int]] = {}
     for package, state in states.values():
@@ -610,7 +725,8 @@ def render_status(
         "# Description status",
         "",
         "Generated by `wm-doc status`. Approved texts are never overwritten; "
-        "\"approved, facts changed\" means the service changed after approval.",
+        "\"approved, facts changed\" means the service changed after approval. The next "
+        "`describe` writes \"draft, facts changed\" again, never an edited text.",
         "",
         f"| Package | {header} |",
         "| --- |" + " ---: |" * len(STATE_ORDER),
@@ -645,6 +761,39 @@ def render_status(
             "| --- | --- |",
         ]
         lines += [f"| `{name}` | {state.value} |" for name, state in overviews.items()]
+    if entries:
+        lines += [
+            "",
+            "## Entry points",
+            "",
+            "One description per trigger and per service that an endpoint exposes "
+            "(`<Package>/_entrypoints/`); approve one with "
+            "`wm-doc approve --service entry:<name>`.",
+            "",
+            "| Entry point | State |",
+            "| --- | --- |",
+        ]
+        lines += [f"| `{name}` | {state.value} |" for name, state in entries.items()]
+    if refused:
+        now = {name: state for name, (_, state) in states.items()}
+        now |= {**(overviews or {}), **(entries or {})}
+        lines += [
+            "",
+            f"## Answers that did not pass the checks ({len(refused)})",
+            "",
+            "wm-doc refused what the model wrote, so these have no good description. The same "
+            "question is not asked again. Describe only these with a stronger model: "
+            "`describe`, `entrypoints` or `overview` with `--rejected --model <name>`; "
+            "`--keep-unverified` keeps, marked, what still does not pass.",
+            "",
+            "| Description | Why | Model | Text now |",
+            "| --- | --- | --- | --- |",
+        ]
+        lines += [
+            f"| `{name}` | {item.reason} | `{item.model}` | "
+            f"{now.get(name, DocState.MISSING).value} |"
+            for name, item in sorted(refused.items(), key=lambda pair: pair[0].casefold())
+        ]
     if orphans:
         lines += ["", f"## Description files without a service or package ({len(orphans)})", ""]
         lines += [f"- `{name}`" for name in orphans]
@@ -751,7 +900,7 @@ def render_facts_block(
 
     Refreshed on every run and not part of the facts hash, so adding facts here never marks
     an approved description as changed. `signatures` (analysed services) name declared
-    callee outputs in the Decisions part.
+    callee outputs in the "How it runs" part.
     """
     callers = (
         ", ".join(f"`{name}`" for name in facts.callers)
@@ -779,9 +928,9 @@ def render_facts_block(
     lines += ["", "### Data and systems touched", "", render_effects_table(facts).rstrip()]
     logic = compute_flow_logic(service)
     lineage = compute_flow_lineage(service, logic, signatures, writes=writes)
-    decisions = render_decision_facts(logic, lineage)
-    if decisions:
-        lines += ["", decisions]
+    flow = render_flow_facts(flow_outline(service, logic, lineage))
+    if flow:
+        lines += ["", flow]
     jdbc = render_jdbc_section(service)
     if jdbc:
         lines += ["", "### JDBC configuration", jdbc]
@@ -802,6 +951,11 @@ def _field_lines(label: str, fields: list[SignatureField]) -> list[str]:
     return lines
 
 
+# Why an answer is refused, as remembered and listed. What the answer said stays out of it.
+DISCLOSURE_REASON = "the answer failed the disclosure scan"
+UNKNOWN_NAMES_REASON = "the model's answer named things that are not in the facts"
+
+
 @dataclass(frozen=True)
 class AnswerSpec[T]:
     """What a model answer looks like, and the validated ask-and-check loop for it.
@@ -817,6 +971,14 @@ class AnswerSpec[T]:
     from_payload: Callable[[Any], T | None]
     to_payload: Callable[[T], dict[str, Any]]
     text_of: Callable[[T], str]
+    # How the problems that `check` finds are reported, and asked to be corrected.
+    problem_note: str = "the detailed flow does not match the facts"
+    correction: Callable[[list[str]], str] = correction_prompt
+
+    def prompt_hash(self, system: str, template: str) -> str:
+        """What a request says besides the facts; see `refresh.Recipe`."""
+        schema = json.dumps(self.schema, sort_keys=True)
+        return short_hash(self.prompt_version, str(self.num_predict), schema, system, template)
 
     def ask(
         self,
@@ -825,10 +987,11 @@ class AnswerSpec[T]:
         prompt_facts: str,
         *,
         keep_unverified: bool = False,
+        ask_again: bool = False,
         check: Callable[[T], list[str]] | None = None,
         flow_retries: int = 0,
-    ) -> tuple[T | None, bool, tuple[DescribeOutcome, str]]:
-        """Return (answer or None, whether it came from the cache, outcome and note).
+    ) -> tuple[T | None, bool, Verdict]:
+        """Return (answer or None, whether it took no request, how it ended).
 
         `check` lists what else is wrong with an answer that passes the disclosure scan and
         the name check (the detailed flow, see `flow_answers`); it shares the one corrective
@@ -836,54 +999,62 @@ class AnswerSpec[T]:
         problem left. With `keep_unverified`, an answer that passes the disclosure scan but
         still names things outside the facts or fails `check` after the retries is returned
         as UNVERIFIED (never cached).
+
+        A question whose answer was refused before is not asked again: with temperature 0 the
+        same question gets much the same answer. `ask_again` asks it all the same, for a
+        caller that wants the unverified text; one that failed the disclosure scan is never
+        kept, so asking for it again would gain nothing.
         """
         key = session.cache_key(messages, self.prompt_version, self.schema, self.num_predict)
-        if session.cache_dir is not None and not session.refresh:
-            payload = _read_cached_payload(session.cache_dir, key, self.prompt_version)
-            cached = self.from_payload(payload) if payload is not None else None
-            # Checked again: a rule added since it was cached must not let it through.
-            if cached is not None and (check is None or not check(cached)):
-                return cached, True, (DescribeOutcome.CACHED, "")
+        payload = session.cached_answer(key, self.prompt_version)
+        cached = self.from_payload(payload) if payload is not None else None
+        # Checked again: a rule added since it was cached must not let it through.
+        if cached is not None and (check is None or not check(cached)):
+            return cached, True, Verdict(DescribeOutcome.CACHED, "")
+        refused = session.refused_before(key)
+        if refused and not (ask_again and refused != DISCLOSURE_REASON):
+            return None, True, Verdict(DescribeOutcome.REJECTED_BEFORE, refused, refused)
+        if session.dry_run:
+            return None, False, Verdict(DescribeOutcome.PLANNED, "")
         conversation = list(messages)
         attempts = 2
         attempt = 0
         while attempt < attempts:
             content, failure = session.complete(conversation, self.schema, self.num_predict)
             if content is None:
-                return None, False, failure
+                return None, False, Verdict(*failure)
             try:
                 value = self.from_payload(json.loads(content))
             except json.JSONDecodeError:
                 value = None
             if value is None:
-                note = "the model did not return the expected JSON"
-                return None, False, (DescribeOutcome.FAILED, note)
+                return None, False, Verdict(DescribeOutcome.FAILED, NOT_JSON_NOTE)
             answer_text = self.text_of(value)
             label = unsafe_disclosure_label(answer_text)
             flow_only = False
             if label is not None:
-                note = f"the answer failed the disclosure scan: {label}"
+                reason = DISCLOSURE_REASON
+                note = f"{reason}: {label}"
                 correction = DISCLOSURE_RETRY_PROMPT_TEMPLATE.format(label=label)
             else:
                 unknown = unknown_names(answer_text, prompt_facts)
                 problems = check(value) if check is not None else []
                 if not unknown and not problems:
-                    if session.cache_dir is not None:
-                        _write_cached_payload(
-                            session.cache_dir, key, self.prompt_version, self.to_payload(value)
-                        )
-                    return value, False, (DescribeOutcome.GENERATED, "")
+                    session.accept(key, self.prompt_version, self.to_payload(value))
+                    return value, False, Verdict(DescribeOutcome.GENERATED, "")
                 if unknown:
                     names = ", ".join(f"`{name}`" for name in unknown[:6])
-                    note = f"the model's answer named things that are not in the facts: {names}"
+                    reason = UNKNOWN_NAMES_REASON
+                    note = f"{reason}: {names}"
                     correction = RETRY_PROMPT_TEMPLATE.format(names=names)
                     if problems:  # one retry, so both corrections go together
-                        correction += "\n\n" + correction_prompt(problems)
+                        correction += "\n\n" + self.correction(problems)
                 else:
                     flow_only = True
                     more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
-                    note = f"the detailed flow does not match the facts: {problems[0]}{more}"
-                    correction = correction_prompt(problems)
+                    reason = self.problem_note
+                    note = f"{reason}: {problems[0]}{more}"
+                    correction = self.correction(problems)
             if attempt == attempts - 1:
                 if flow_only and flow_retries > 0:
                     flow_retries -= 1
@@ -891,9 +1062,10 @@ class AnswerSpec[T]:
                     with session.lock:
                         session.stats.coverage_passes += 1
                 else:
+                    session.refuse(key, reason)
                     if keep_unverified and label is None:
-                        return value, False, (DescribeOutcome.UNVERIFIED, note)
-                    return None, False, (DescribeOutcome.REJECTED, note)
+                        return value, False, Verdict(DescribeOutcome.UNVERIFIED, note, reason)
+                    return None, False, Verdict(DescribeOutcome.REJECTED, note, reason)
             with session.lock:
                 session.stats.retried += 1
             conversation = [
@@ -918,7 +1090,10 @@ class ModelSession:
         timeout_seconds: int,
         cache_dir: Path | None,
         refresh: bool,
+        rejections: RejectionLog,
         think: bool = False,
+        generation: str = "",
+        dry_run: bool = False,
     ) -> None:
         self.provider = provider
         self.think = think
@@ -928,8 +1103,70 @@ class ModelSession:
         self.timeout_seconds = timeout_seconds
         self.cache_dir = cache_dir
         self.refresh = refresh
+        self.rejections = rejections
+        # A clean generation (`--regenerate`) uses only answers it asked for itself.
+        self.generation = generation
+        self.dry_run = dry_run
         self.stats = DescribeStats()
         self.lock = threading.Lock()
+
+    def count_glossary(self, note: GlossaryNote) -> None:
+        with self.lock:
+            self.stats.glossary_prompts += bool(note.terms)
+            self.stats.glossary_cut += bool(note.left_out)
+
+    def cached_answer(self, key: str, prompt_version: str) -> Any:
+        """The payload of an accepted answer to exactly this question, or None."""
+        entry = self._entry(key, ANSWER_SUFFIX)
+        if entry is None or entry.get("prompt_version") != prompt_version:
+            return None
+        # "narrative" is the key used by the first describe release.
+        return entry.get("answer", entry.get("narrative"))
+
+    def refused_before(self, key: str) -> str:
+        """Why the last answer to exactly this question was refused; "" when none was."""
+        entry = self._entry(key, REFUSED_SUFFIX)
+        # Other code may ask, read or check differently, so it gets one more try.
+        if entry is None or entry.get("checks") != checks_version():
+            return ""
+        return str(entry.get("reason", ""))
+
+    def accept(self, key: str, prompt_version: str, answer: dict[str, Any]) -> None:
+        self._store(key, ANSWER_SUFFIX, {"prompt_version": prompt_version, "answer": answer})
+        if self.cache_dir is not None:
+            with suppress(OSError):
+                _cache_path(self.cache_dir, key, REFUSED_SUFFIX).unlink(missing_ok=True)
+
+    def refuse(self, key: str, reason: str) -> None:
+        """Remember that the answer was refused, and only the kind of problem it had."""
+        self._store(key, REFUSED_SUFFIX, {"checks": checks_version(), "reason": reason})
+
+    def _entry(self, key: str, suffix: str) -> dict[str, Any] | None:
+        if self.cache_dir is None or self.refresh:
+            return None
+        try:
+            entry = json.loads(_cache_path(self.cache_dir, key, suffix).read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(entry, dict):
+            return None
+        if self.generation and entry.get("generation") != self.generation:
+            return None
+        return entry
+
+    def _store(self, key: str, suffix: str, entry: dict[str, Any]) -> None:
+        if self.cache_dir is None:
+            return
+        if self.generation:
+            entry["generation"] = self.generation
+        path = _cache_path(self.cache_dir, key, suffix)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = path.with_suffix(".tmp")
+            temp.write_text(json.dumps(entry, ensure_ascii=False, sort_keys=True), "utf-8")
+            os.replace(temp, path)
+        except OSError:
+            return  # a cache write failure only costs a request next time
 
     def complete(
         self, messages: list[dict[str, str]], schema: dict[str, Any], num_predict: int
@@ -998,33 +1235,12 @@ class ModelSession:
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _cache_path(cache_dir: Path, key: str) -> Path:
-    return cache_dir / key[:2] / f"{key}.json"
+ANSWER_SUFFIX = ".json"
+REFUSED_SUFFIX = ".refused.json"
 
 
-def _read_cached_payload(cache_dir: Path, key: str, prompt_version: str) -> Any:
-    try:
-        payload = json.loads(_cache_path(cache_dir, key).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(payload, dict) or payload.get("prompt_version") != prompt_version:
-        return None
-    # "narrative" is the key used by the first describe release.
-    return payload.get("answer", payload.get("narrative"))
-
-
-def _write_cached_payload(
-    cache_dir: Path, key: str, prompt_version: str, answer: dict[str, Any]
-) -> None:
-    path = _cache_path(cache_dir, key)
-    payload = {"prompt_version": prompt_version, "answer": answer}
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-        os.replace(temp, path)
-    except OSError:
-        return  # a cache write failure only costs a regeneration next time
+def _cache_path(cache_dir: Path, key: str, suffix: str) -> Path:
+    return cache_dir / key[:2] / f"{key}{suffix}"
 
 
 class _Run:
@@ -1047,6 +1263,8 @@ class _Run:
         self.position = {name: index for index, name in enumerate(order)}
         self.stats = session.stats
         self.generated: dict[str, str] = {}
+        self.planned: set[str] = set()  # `--dry-run`: services that would get a new text
+        self._recipes: dict[tuple[str, bool], Recipe] = {}
         self.lock = session.lock
         # Description files as they were before this run. Reading them up front keeps the
         # prompts independent of the order in which parallel requests finish.
@@ -1122,27 +1340,43 @@ class _Run:
         facts_markdown = render_facts_block(service, facts, self.signatures, self.writes)
         path = self.path(name)
         existing = self.doc(name)
+        # Terms are looked up in the service's own facts, so the wording of a callee's
+        # description never changes which meanings a prompt carries.
+        glossary = self.options.glossary.note(deterministic)
         basis = min(existing.facts_basis, CURRENT_BASIS) if existing is not None else 1
         current_hash = hashes[CURRENT_BASIS if basis >= CURRENT_BASIS else 1]
         upgrade_hash = hashes[CURRENT_BASIS] if basis < CURRENT_BASIS else ""
 
-        # An unverified draft is asked again on every run until it passes or is edited.
-        if existing is not None and (
-            existing.protected
-            or (
-                existing.facts_hash == current_hash
-                and not self.options.redo_drafts
-                and not existing.unverified_names
-                and not existing.unverified_flow
-            )
-        ):
-            existing.facts_markdown = facts_markdown
-            existing.current_facts_hash = current_hash
-            existing.next_facts_hash = upgrade_hash
-            write_doc(path, existing)
+        recipe = self.recipe(service, logic)
+        need = draft_need(
+            existing,
+            current_hash,
+            recipe,
+            self.options.mode,
+            self.session.generation,
+            glossary_changed=existing is not None
+            and is_outdated(
+                self.options.glossary, glossary, existing.extra_front_matter.get(GLOSSARY_KEY)
+            ),
+            retry_parts=self.options.rejected,
+        )
+        if existing is not None and need is Need.NONE:
+            if not existing.protected and is_older(existing, recipe):
+                with self.lock:
+                    self.stats.older += 1
             outcome = (
                 DescribeOutcome.PROTECTED if existing.protected else DescribeOutcome.UNCHANGED
             )
+            if self.options.dry_run:
+                return DescribeResult(name, outcome, path)
+            self.session.rejections.drop(name)
+            existing.facts_markdown = facts_markdown
+            existing.current_facts_hash = current_hash
+            existing.next_facts_hash = upgrade_hash
+            if not existing.protected:  # the tool's own text, so it may drop its old ids
+                existing.narrative = without_flow_ids(existing.narrative)
+                existing.text_hash = text_hash(existing.narrative)
+            write_doc(path, existing)
             if not existing.protected:
                 line = existing.purpose_line()
                 if line:
@@ -1150,98 +1384,48 @@ class _Run:
                         self.generated[name] = line
             return DescribeResult(name, outcome, path)
 
-        opaque = service.service_type is ServiceType.OPAQUE
-        detail = self.options.detail
-        spec = DESCRIBE_SPECS[detail]
-        if opaque and service.adapter is not None and service.adapter.jdbc is not None and (
-            service.adapter.jdbc.supported
-        ):
-            template = JDBC_PROMPT_TEMPLATE
-        elif opaque:
-            template = OPAQUE_PROMPT_TEMPLATE
-        elif detail is DetailLevel.BRIEF:
-            template = BRIEF_PROMPT_TEMPLATE
-        else:
-            template = USER_PROMPT_TEMPLATE
-        system = system_prompt(SYSTEM_PROMPT, self.options.instructions)
-        # The detailed flow refers to the control model: ids in the pseudo-code and a
-        # decisions block, and checked items in the answer.
-        use_flow = logic is not None and not opaque and detail is not DetailLevel.BRIEF
-        flow = logic if use_flow else None
-        prompt_facts, shortened = fit_facts(
+        good = is_good(existing, current_hash)
+        marked = existing is not None and need is Need.UNVERIFIED
+        # An unverified text is wanted only where there is none to keep yet.
+        keep_unverified = self.options.keep_unverified and not good
+        written = self._write(
             service,
-            self.callee_notes_for(name),
             comments,
-            self.options.num_ctx,
-            facts_text=facts.text(),
-            external_note=self.external_note,
-            overhead_chars=len(system) + len(template),
-            num_predict=spec.num_predict,
-            callee_outputs=self.callee_outputs,
-            callee_adapters=self.callee_adapters,
-            flow=flow,
-            flow_block=decisions_block(flow) if flow is not None else "",
+            logic,
+            glossary,
+            deterministic,
+            keep_unverified=keep_unverified,
+            ask_again=keep_unverified and not marked,
         )
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": template.format(facts=prompt_facts)},
-        ]
-        enforced = STANDARD_RULES if detail is DetailLevel.STANDARD else ALL_RULES
-        coverage = coverage_call_ids(flow, coverage_targets(service)) if flow is not None else ()
-
-        def flow_problems(answer: DescribeAnswer, rules: Collection[FlowRule]) -> list[str]:
-            if flow is None:
-                return []
-            found = check_items(answer.items, flow, coverage, prompt_facts)
-            return [item.message for item in found if item.rule in rules]
-
-        started = time.perf_counter()
-        answer, from_cache, failure = spec.ask(
-            self.session,
-            messages,
-            prompt_facts,
-            keep_unverified=self.options.keep_unverified,
-            check=lambda answer: flow_problems(answer, enforced),
-            flow_retries=1 if detail is DetailLevel.THOROUGH else 0,
-        )
-        seconds = None if from_cache else time.perf_counter() - started
-        unverified: list[str] = []
-        unverified_flow: list[str] = []
-        narrative: Narrative | None = None
-        if answer is not None:
-            if failure[0] is DescribeOutcome.UNVERIFIED:
-                unverified = unknown_names(narrative_text(answer.narrative), prompt_facts)
-                unverified_flow = flow_problems(answer, enforced)[:8]
-            if flow is not None:
-                for item in check_items(answer.items, flow, coverage, prompt_facts):
-                    if item.rule not in enforced:
-                        with self.lock:
-                            counts = self.stats.flow_counts
-                            counts[item.rule.value] = counts.get(item.rule.value, 0) + 1
-            # Validated on the whole answer; only now is each field cut to its cap.
-            answer = shorten_answer(answer, self.options.config.describe.fieldLimits)
-            narrative = replace(
-                answer.narrative,
-                detailed_steps=tuple(item_text(item, flow) for item in answer.items),
+        # A part the tool wrote is right but plainer, so more of them make a worse text.
+        weaker = existing is not None and good and written.by_tool > existing.tool_parts
+        if self.options.dry_run:
+            stays = weaker or (good and written.outcome is DescribeOutcome.REJECTED_BEFORE)
+            return self._preview(name, need, written, stays)
+        refused = weaker or written.outcome in REFUSED
+        if refused and not good:
+            self.session.rejections.put(
+                name, Rejection(written.reason, recipe.model, recipe.detail, recipe.id)
             )
-        if narrative is not None and detail is DetailLevel.BRIEF and narrative.detailed_steps:
-            narrative = replace(narrative, detailed_steps=())
-        if narrative is not None and opaque:
-            narrative = replace(
-                narrative,
-                steps=opaque_steps(service),
-                detailed_steps=(),
-                error_handling=OPAQUE_ERROR_HANDLING,
-            )
-        if narrative is None:
-            outcome, note = failure
+        narrative = written.narrative
+        if narrative is None or (refused and good):
+            outcome = written.outcome
             if existing is not None:
                 existing.facts_markdown = facts_markdown
                 existing.current_facts_hash = current_hash
                 existing.next_facts_hash = upgrade_hash
+                if refused and good:
+                    mark_kept(existing.extra_front_matter, recipe, self.session.generation)
+                    before = outcome in (DescribeOutcome.REJECTED_BEFORE, DescribeOutcome.CACHED)
+                    outcome = DescribeOutcome.UNCHANGED if before else DescribeOutcome.KEPT
                 write_doc(path, existing)
             return DescribeResult(
-                name, outcome, path if existing else None, note, shortened, seconds
+                name,
+                outcome,
+                path if existing else None,
+                written.note,
+                written.shortened,
+                written.seconds,
             )
 
         doc = new_doc(
@@ -1255,27 +1439,243 @@ class _Run:
         extra = dict(existing.extra_front_matter) if existing is not None else {}
         extra.pop(UNVERIFIED_KEY, None)
         extra.pop(UNVERIFIED_FLOW_KEY, None)
-        if unverified:
-            extra[UNVERIFIED_KEY] = unverified
-        if unverified_flow:
-            extra[UNVERIFIED_FLOW_KEY] = unverified_flow
-        extra[DETAIL_KEY] = detail.value
+        if written.unverified:
+            extra[UNVERIFIED_KEY] = list(written.unverified)
+        if written.unverified_flow:
+            extra[UNVERIFIED_FLOW_KEY] = list(written.unverified_flow)
+        extra[DETAIL_KEY] = self.options.detail.value
+        extra.pop(GLOSSARY_KEY, None)
+        if glossary.text:
+            extra[GLOSSARY_KEY] = glossary.hash
         extra[BASIS_KEY] = CURRENT_BASIS
+        mark_written(
+            extra,
+            recipe,
+            in_parts=doc.in_parts,
+            generation=self.session.generation,
+            rejection=self.session.rejections.read().get(name),
+        )
         if existing is not None:
             doc.notes = existing.notes
         doc.extra_front_matter = extra
         write_doc(path, doc)
-        if unverified or unverified_flow:
-            # Callers' prompts do not use an unverified purpose line as context.
-            return DescribeResult(
-                name, DescribeOutcome.UNVERIFIED, path, failure[1], shortened, seconds
-            )
-        line = doc.purpose_line()
+        if not refused:
+            self.session.rejections.drop(name)
+        # Callers' prompts do not use an unverified purpose line as context.
+        line = doc.purpose_line() if written.outcome is not DescribeOutcome.UNVERIFIED else None
         if line:
             with self.lock:
                 self.generated[name] = line
-        outcome = DescribeOutcome.CACHED if from_cache else DescribeOutcome.GENERATED
-        return DescribeResult(name, outcome, path, None, shortened, seconds)
+        return DescribeResult(
+            name, written.outcome, path, written.note, written.shortened, written.seconds
+        )
+
+    def _preview(self, name: str, need: Need, written: Written, stays: bool) -> DescribeResult:
+        """`--dry-run`: what would happen, assuming that every planned text gets new wording."""
+        outcome, requests = written.outcome, written.planned
+        if stays:
+            outcome = DescribeOutcome.UNCHANGED  # the text it has is better
+        line = None
+        if outcome is DescribeOutcome.CACHED and written.narrative is not None:
+            package = self.services[name].identity.package
+            draft = new_doc(name, package, written.narrative, model="", facts="", facts_markdown="")
+            line = draft.purpose_line()
+        with self.lock:
+            # A prompt carries the Purpose lines of the called services, so a new text there
+            # makes this another question: what is remembered about the old one does not count.
+            if any(callee in self.planned for callee in self.local_callees(name)):
+                outcome, requests = DescribeOutcome.PLANNED, written.requests
+            if outcome is DescribeOutcome.PLANNED:
+                self.planned.add(name)
+                self.stats.needs[need] = self.stats.needs.get(need, 0) + 1
+                self.stats.planned_requests += requests
+            elif line:
+                self.generated[name] = line  # as the real run would hand it to the callers
+        return DescribeResult(name, outcome, None, need.value, written.shortened)
+
+    def recipe(self, service: FlowService, logic: FlowLogic | None) -> Recipe:
+        """What a draft of this service would be written with; see `refresh.Recipe`."""
+        from wm_doc.describe_parts import parts_prompt_hash
+
+        detail = self.options.detail
+        template = prompt_template(service, detail)
+        divisible = _uses_flow(service, logic, detail)
+        with self.lock:
+            found = self._recipes.get((template, divisible))
+        if found is None:
+            system = system_prompt(SYSTEM_PROMPT, self.options.instructions)
+            found = Recipe(
+                self.options.model,
+                detail.value,
+                DESCRIBE_SPECS[detail].prompt_hash(system, template),
+                parts_prompt_hash(detail, system) if divisible else "",
+            )
+            with self.lock:
+                self._recipes[template, divisible] = found
+        return found
+
+    def _write(
+        self,
+        service: FlowService,
+        comments: dict[str, str],
+        logic: FlowLogic | None,
+        glossary: GlossaryNote,
+        deterministic: str,
+        *,
+        keep_unverified: bool,
+        ask_again: bool,
+    ) -> Written:
+        """Ask the model about one service, a large flow part by part."""
+        name = service.identity.full_name
+        facts_text = self.facts[name].text()
+        opaque = service.service_type is ServiceType.OPAQUE
+        detail = self.options.detail
+        spec = DESCRIBE_SPECS[detail]
+        template = prompt_template(service, detail)
+        system = system_prompt(SYSTEM_PROMPT, self.options.instructions)
+        # The detailed flow refers to the control model: ids in the pseudo-code and a
+        # decisions block, and checked items in the answer.
+        flow = logic if _uses_flow(service, logic, detail) else None
+        fitted = fit_with_detail(
+            service,
+            self.callee_notes_for(name),
+            comments,
+            self.options.num_ctx,
+            facts_text=facts_text,
+            external_note=self.external_note,
+            overhead_chars=len(system) + len(template) + len(glossary.text),
+            num_predict=spec.num_predict,
+            callee_outputs=self.callee_outputs,
+            callee_adapters=self.callee_adapters,
+            flow=flow,
+            flow_block=decisions_block(flow) if flow is not None else "",
+        )
+        self.session.count_glossary(glossary)
+        limits = self.options.config.describe.fieldLimits
+        coverage = coverage_call_ids(flow, coverage_targets(service)) if flow is not None else ()
+        # The facts without ids: a word there that looks like an id is a name (see `name_ids`).
+        readable = glossary.after(deterministic)
+        if flow is not None and (fitted.steps_cut or len(coverage) > LARGE_CALLS):
+            from wm_doc.describe_parts import PartsJob, plan_parts, write_in_parts
+
+            job = PartsJob(
+                service=service,
+                logic=flow,
+                coverage=coverage,
+                step_lines=lambda level: flow_step_lines(
+                    service,
+                    self.callee_notes_for(name),
+                    comments=comments,
+                    detail=level,
+                    external_note=self.external_note,
+                    callee_outputs=self.callee_outputs,
+                    logic=flow,
+                    callee_adapters=self.callee_adapters,
+                ),
+                callee_outputs=self.callee_outputs,
+                facts_text=facts_text,
+                readable=readable,
+                glossary=glossary,
+                system=system,
+                detail=detail,
+                limits=limits,
+                keep_unverified=keep_unverified,
+                ask_again=ask_again,
+            )
+            plan = plan_parts(job, self.options.num_ctx)
+            if plan is not None:
+                return write_in_parts(job, plan, self.session)
+
+        prompt_facts = glossary.after(fitted.text)
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": template.format(facts=prompt_facts)},
+        ]
+        enforced = STANDARD_RULES if detail is DetailLevel.STANDARD else ALL_RULES
+
+        def flow_problems(answer: DescribeAnswer, rules: Collection[FlowRule]) -> list[str]:
+            if flow is None:
+                return []
+            found = check_items(answer.items, flow, coverage, prompt_facts)
+            return [item.message for item in found if item.rule in rules]
+
+        started = time.perf_counter()
+        answer, from_cache, (outcome, note, reason) = spec.ask(
+            self.session,
+            messages,
+            prompt_facts,
+            keep_unverified=keep_unverified,
+            ask_again=ask_again,
+            check=lambda answer: flow_problems(answer, enforced),
+            flow_retries=1 if detail is DetailLevel.THOROUGH else 0,
+        )
+        seconds = None if from_cache else time.perf_counter() - started
+        note = name_ids(note, flow, readable)
+        if answer is None:
+            planned = 1 if outcome is DescribeOutcome.PLANNED else 0
+            return Written(
+                None, outcome, note, fitted.shortened, seconds, reason=reason, planned=planned
+            )
+        unverified: tuple[str, ...] = ()
+        unverified_flow: tuple[str, ...] = ()
+        if outcome is DescribeOutcome.UNVERIFIED:
+            unverified = tuple(unknown_names(narrative_text(answer.narrative), prompt_facts))
+            unverified_flow = tuple(
+                readable_problem(problem, flow, readable)
+                for problem in flow_problems(answer, enforced)[:8]
+            )
+        if flow is not None:
+            for item in check_items(answer.items, flow, coverage, prompt_facts):
+                if item.rule not in enforced:
+                    with self.lock:
+                        counts = self.stats.flow_counts
+                        counts[item.rule.value] = counts.get(item.rule.value, 0) + 1
+        # Validated on the whole answer; only now do the ids become names, and is each field
+        # cut to its cap.
+        answer = with_names(answer, lambda text: name_ids(text, flow, readable))
+        answer = shorten_answer(answer, limits)
+        narrative = replace(
+            answer.narrative,
+            detailed_steps=item_texts(answer.items, flow, join=not unverified_flow),
+        )
+        if detail is DetailLevel.BRIEF and narrative.detailed_steps:
+            narrative = replace(narrative, detailed_steps=())
+        if opaque:
+            narrative = replace(
+                narrative,
+                steps=opaque_steps(service),
+                detailed_steps=(),
+                error_handling=OPAQUE_ERROR_HANDLING,
+            )
+        return Written(
+            narrative,
+            outcome,
+            note or None,
+            fitted.shortened,
+            seconds,
+            unverified,
+            unverified_flow,
+            reason,
+        )
+
+
+def prompt_template(service: FlowService, detail: DetailLevel) -> str:
+    """The user message for one request about the whole service."""
+    if service.service_type is ServiceType.OPAQUE:
+        jdbc = service.adapter.jdbc if service.adapter is not None else None
+        if jdbc is not None and jdbc.supported:
+            return JDBC_PROMPT_TEMPLATE
+        return OPAQUE_PROMPT_TEMPLATE
+    return BRIEF_PROMPT_TEMPLATE if detail is DetailLevel.BRIEF else USER_PROMPT_TEMPLATE
+
+
+def _uses_flow(service: FlowService, logic: FlowLogic | None, detail: DetailLevel) -> bool:
+    """Whether the detailed flow is asked for, with the ids of the control model."""
+    return (
+        logic is not None
+        and service.service_type is not ServiceType.OPAQUE
+        and detail is not DetailLevel.BRIEF
+    )
 
 
 def opaque_steps(service: FlowService) -> tuple[str, ...]:
@@ -1322,7 +1722,7 @@ def narrative_from_payload(payload: Any) -> Narrative | None:
     return answer.narrative if answer is not None else None
 
 
-def _flow_items(value: Any) -> tuple[FlowItem, ...]:
+def read_flow_items(value: Any) -> tuple[FlowItem, ...]:
     """Detailed-flow items from an answer: objects with ids, or plain strings."""
     items: list[FlowItem] = []
     for raw in value[:MAX_DETAILED_STEPS] if isinstance(value, list) else []:
@@ -1364,7 +1764,7 @@ def answer_from_payload(payload: Any) -> DescribeAnswer | None:
     )
     # Small models sometimes emit punctuation-only items such as ",".
     steps = tuple(step for step in steps if sum(char.isalpha() for char in step) >= 3)
-    items = _flow_items(payload.get("detailed_steps"))
+    items = read_flow_items(payload.get("detailed_steps"))
     if not texts["purpose"]:
         return None
     narrative = Narrative(
@@ -1456,6 +1856,24 @@ DESCRIBE_SPECS: dict[DetailLevel, AnswerSpec[DescribeAnswer]] = {
         num_predict=DEEP_NUM_PREDICT,
     ),
 }
+
+
+def with_names(answer: DescribeAnswer, name: Callable[[str], str]) -> DescribeAnswer:
+    """The answer with `name` applied to every text a reader sees (see `name_ids`)."""
+    narrative = answer.narrative
+    items = tuple(replace(item, text=name(item.text)) for item in answer.items)
+    named = replace(
+        narrative,
+        purpose=name(narrative.purpose),
+        usage=name(narrative.usage),
+        data_effects=name(narrative.data_effects),
+        error_handling=name(narrative.error_handling),
+        steps=tuple(name(text) for text in narrative.steps),
+        detailed_steps=tuple(item.text for item in items),
+        # Pasted into Designer as plain text.
+        designer_comment=name(narrative.designer_comment).replace("`", ""),
+    )
+    return DescribeAnswer(named, items)
 
 
 def shorten_answer(answer: DescribeAnswer, limits: DescribeFieldLimits) -> DescribeAnswer:

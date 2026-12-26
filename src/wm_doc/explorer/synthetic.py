@@ -8,7 +8,7 @@ pipeline, so a demo shows real analysis output without any real data.
 The core set is a small order-handling server:
 
 - OrdersApi: REST v1 handlers, FLOW services with TRY/CATCH, a FLOW service with BRANCH
-  decisions (`orders.api:processOrder`), a JMS trigger, document types,
+  decisions (`orders.api:processOrder`), a JMS and a messaging trigger, document types,
   a Java router with a static and a dynamic `Service.doInvoke`, and calls to a billing
   service that is not among the packages.
 - OrdersDb: a JDBC connection and three JDBC adapter services.
@@ -29,6 +29,8 @@ from xml.sax.saxutils import escape, quoteattr
 from wm_doc.config import AppConfig
 from wm_doc.describer import current_facts_hashes, render_facts_block
 from wm_doc.effects import compute_service_facts
+from wm_doc.entrypoint_docs import EntryAnswer, complete_answer, facts_block, hashed_facts
+from wm_doc.entrypoints import EntryPointReader
 from wm_doc.flow_writes import compute_pipeline_writes
 from wm_doc.idata_binary import BinaryArray, BinaryDocument, encode_idata
 from wm_doc.ir import AnalysisResult
@@ -41,12 +43,15 @@ from wm_doc.overviews import (
 )
 from wm_doc.service_docs import (
     DETAIL_KEY,
+    ENTRY_PREFIX,
     UNVERIFIED_KEY,
     DocStatus,
     Narrative,
     ServiceDoc,
     doc_path,
+    entry_doc_path,
     facts_hash,
+    new_doc,
     overview_doc_path,
     text_hash,
     write_doc,
@@ -578,6 +583,26 @@ def _orders_api(writer: _Writer) -> None:
         "  </record>\n"
         "</Values>\n",
     )
+    writer.raw(
+        package,
+        "orders.triggers:onOrderReceived",
+        '<Values version="2.0">\n'
+        '  <value name="node_type">webMethods/trigger</value>\n'
+        '  <value name="trigger_type">broker-trigger</value>\n'
+        '  <record name="trigger">\n'
+        '    <array name="conditions" type="record" depth="1">\n'
+        "      <record>\n"
+        '        <record name="data">\n'
+        '          <record name="messageTypeFilterPair">\n'
+        '            <value name="messageType">orders.docs:Order</value>\n'
+        "          </record>\n"
+        '          <value name="serviceName">orders.api:processOrder</value>\n'
+        "        </record>\n"
+        "      </record>\n"
+        "    </array>\n"
+        "  </record>\n"
+        "</Values>\n",
+    )
 
 
 def _orders_db(writer: _Writer) -> None:
@@ -861,7 +886,7 @@ _PACKAGE_OVERVIEWS: dict[str, tuple[str, OverviewNarrative]] = {
                 "Order lookup through `orders.rest.order:_get`.",
                 "Cancellation from the JMS queue `orders/CancelQueue`.",
             ),
-            entry_points="REST v1 handlers and one JMS trigger.",
+            entry_points="REST v1 handlers, a JMS trigger and a messaging trigger.",
             systems_and_data="The orders database through OrdersDb, and the billing service.",
         ),
     ),
@@ -887,7 +912,7 @@ _SERVER_OVERVIEW = OverviewNarrative(
         "Shared logging and error handling: CommonUtils.",
         "Generated demo flows: the Demo packages.",
     ),
-    entry_points="REST v1 handlers, a JMS trigger, and services with no callers.",
+    entry_points="REST v1 handlers, two triggers, and services with no callers.",
     systems_and_data="An Oracle orders database, a billing service and a CRM outside the packages.",
 )
 
@@ -920,6 +945,68 @@ def write_demo_overviews(docs_dir: Path, analysis: AnalysisResult) -> int:
         "server",
     )
     return written + 1
+
+
+# --- Entry-point files -----------------------------------------------------------------------
+
+_ENTRIES: dict[str, tuple[str, EntryAnswer]] = {
+    "orders.rest.order:_post": (
+        "approved",
+        EntryAnswer(
+            purpose="Takes a new order over REST, stores it and has it invoiced. The caller "
+            "gets the number of the order back.",
+            comes_in="An HTTP POST request with an `order` document: customer and order lines.",
+            steps=(
+                "`orders.api:validateOrder` checks the order.",
+                "`orders.api.routing:routeOrder` decides where it goes.",
+                "`orders.db:insertOrder` stores the order and its lines.",
+                "`orders.api:createOrder` sends the invoice to billing with `pub.client:http` "
+                "and `billing.api:postInvoice`.",
+            ),
+            decisions=(),
+            systems="Writes the tables `ORDERS` and `ORDER_LINES` and calls the billing "
+            "service over HTTP.",
+            errors="`orders.api:createOrder` catches a failure and hands it to "
+            "`common.error:handleError`.",
+        ),
+    ),
+    "orders.triggers:onOrderCancelled": (
+        "draft",
+        EntryAnswer(
+            purpose="Cancels an order when a cancellation message arrives.",
+            comes_in="A JMS message from the queue `orders/CancelQueue` with the `orderId`.",
+            steps=("`orders.api:cancelOrder` removes the order with `orders.db:deleteOrder`.",),
+            decisions=(),
+            systems="Deletes from the table `ORDERS`.",
+            errors="`orders.api:cancelOrder` catches a failure and hands it to "
+            "`common.error:handleError`.",
+        ),
+    ),
+}
+
+
+def write_demo_entries(docs_dir: Path, analysis: AnalysisResult) -> int:
+    """Write synthetic entry-point files; return how many."""
+    reader = EntryPointReader(analysis, compute_service_facts(analysis))
+    written = 0
+    for name, (state, answer) in _ENTRIES.items():
+        source = reader.sources.get(name)
+        if source is None:
+            continue
+        facts = reader.read(source)
+        doc = new_doc(
+            f"{ENTRY_PREFIX}{name}",
+            source.package,
+            complete_answer(answer, facts),
+            model="synthetic-demo-model",
+            facts=hashed_facts(facts),
+            facts_markdown=facts_block(facts),
+        )
+        doc.status = DocStatus.APPROVED if state == "approved" else DocStatus.DRAFT
+        doc.notes = NOTES_MARKER
+        write_doc(entry_doc_path(docs_dir, source.package, name), doc)
+        written += 1
+    return written
 
 
 def _write_overview(

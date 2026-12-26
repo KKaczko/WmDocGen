@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from wm_doc.disclosure import unsafe_disclosure_label
 from wm_doc.explorer.contract import CodeSegment, SectionKey, Segment, TextSegment
@@ -47,6 +48,15 @@ OVERVIEW_SECTION_KEYS: dict[str, SectionKey] = {
     "Business areas": "areas",
     "Entry points": "entryPoints",
     "Systems and data": "systemsAndData",
+}
+# Entry-point files (`_entrypoints/`).
+ENTRY_SECTION_KEYS: dict[str, SectionKey] = {
+    "Purpose": "purpose",
+    "What comes in": "comesIn",
+    "What happens": "whatHappens",
+    "Decisions": "decisions",
+    "Systems and data": "systemsAndData",
+    "When something fails": "failures",
 }
 
 
@@ -128,19 +138,41 @@ class TextGuard:
         return found
 
 
+@dataclass(frozen=True, slots=True)
+class NarrativeBlock:
+    """The text under one heading of a description: paragraphs, then list items."""
+
+    heading: str  # of a part; "" for a section
+    paragraphs: list[str]
+    items: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class NarrativeSection:
+    key: SectionKey
+    body: NarrativeBlock
+    parts: list[NarrativeBlock]  # under `### ` headings: the flow of a large service
+
+
 def narrative_blocks(
     narrative: str, keys: Mapping[str, SectionKey] = SECTION_KEYS
-) -> list[tuple[SectionKey, list[str], list[str]]]:
-    """The known sections of a description narrative: (key, paragraphs, list items)."""
-    sections: list[tuple[SectionKey, list[str], list[str]]] = []
+) -> list[NarrativeSection]:
+    """The known sections of a description narrative."""
+    sections: list[NarrativeSection] = []
     key: SectionKey | None = None
     lines: list[str] = []
 
     def flush() -> None:
-        if key is not None:
-            paragraphs, items = _blocks(lines)
-            if paragraphs or items:
-                sections.append((key, paragraphs, items))
+        if key is None:
+            return
+        starts = [index for index, line in enumerate(lines) if line.startswith("### ")]
+        body = NarrativeBlock("", *_blocks(lines[: starts[0]] if starts else lines))
+        parts = [
+            NarrativeBlock(lines[start][4:].strip(), *_blocks(lines[start + 1 : end]))
+            for start, end in zip(starts, [*starts, len(lines)][1:], strict=True)
+        ]
+        if body.paragraphs or body.items or parts:
+            sections.append(NarrativeSection(key, body, parts[:MAX_SECTION_BLOCKS]))
 
     for line in narrative.splitlines():
         if line.startswith("## "):

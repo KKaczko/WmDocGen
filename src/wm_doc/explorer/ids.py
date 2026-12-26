@@ -26,6 +26,10 @@ def package_id(name: str) -> str:
     return _digest(f"package\0{name}")
 
 
+def entry_id(package: str, name: str) -> str:
+    return _digest(f"entry\0{package}\0{name}")
+
+
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:ID_LENGTH]
 

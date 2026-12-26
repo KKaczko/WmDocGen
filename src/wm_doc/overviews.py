@@ -17,7 +17,6 @@ Two layers, like service descriptions:
 
 from __future__ import annotations
 
-import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -33,13 +32,14 @@ from wm_doc.describer import (
     DescribeOutcome,
     DescribeResult,
     DescribeStats,
-    ModelSession,
     ProgressCallback,
     clean_text,
     open_session,
     system_prompt,
 )
+from wm_doc.drafting import DraftJob, budget_chars, write_draft
 from wm_doc.effects import ServiceFacts, compute_service_facts, entry_markers
+from wm_doc.glossary import GlossaryNote
 from wm_doc.ir import AnalysisResult, FlowService, ServiceType
 from wm_doc.jdbc_facts import bind_links
 from wm_doc.ollama_provider import ModelProvider
@@ -51,12 +51,9 @@ from wm_doc.service_docs import (
     ServiceDoc,
     facts_hash,
     load_service_docs,
-    new_doc,
     overview_doc_path,
     read_doc,
-    write_doc,
 )
-from wm_doc.summarizer import CHARS_PER_TOKEN, PROMPT_MARGIN_TOKENS
 
 OVERVIEW_PROMPT_VERSION = "overview-prompt.v1"
 OVERVIEW_NUM_PREDICT = 1536
@@ -494,14 +491,22 @@ def overview_states(
     states: dict[str, DocState] = {}
     for name, summary in sorted(summaries.items(), key=lambda item: item[0].casefold()):
         doc = read_doc(overview_doc_path(docs_dir, name))
-        current = facts_hash(package_facts_text(summary))
         states[f"{PACKAGE_OVERVIEW_PREFIX}{name}"] = (
-            DocState.MISSING if doc is None else doc.state(current)
+            DocState.MISSING if doc is None else doc.state(package_facts_hash(summary))
         )
     doc = read_doc(overview_doc_path(docs_dir, None))
-    current = facts_hash(server_facts_text(summaries))
-    states[SERVER_OVERVIEW] = DocState.MISSING if doc is None else doc.state(current)
+    states[SERVER_OVERVIEW] = (
+        DocState.MISSING if doc is None else doc.state(server_facts_hash(summaries))
+    )
     return states
+
+
+def package_facts_hash(summary: PackageSummary) -> str:
+    return facts_hash(package_facts_text(summary))
+
+
+def server_facts_hash(summaries: Mapping[str, PackageSummary]) -> str:
+    return facts_hash(server_facts_text(summaries))
 
 
 def package_overview_docs(docs_dir: Path, names: Iterable[str]) -> dict[str, ServiceDoc]:
@@ -511,18 +516,6 @@ def package_overview_docs(docs_dir: Path, names: Iterable[str]) -> dict[str, Ser
         if doc is not None:
             docs[name] = doc
     return docs
-
-
-@dataclass(frozen=True)
-class _Job:
-    key: str
-    package: str
-    path: Path
-    facts: str  # hashed and shown in the facts block
-    prompt_facts: str  # facts plus purpose lines, fitted to the context window
-    template: str
-    spec: AnswerSpec[OverviewNarrative]
-    kind: str
 
 
 def describe_overviews(
@@ -548,8 +541,10 @@ def describe_overviews(
     purposes = service_purposes(
         analysis, load_service_docs(options.docs_dir, analysis.services)
     )
-    budget = _budget_chars(
-        options.num_ctx, len(system_prompt(OVERVIEW_SYSTEM_PROMPT, options.instructions)) + 800
+    budget = budget_chars(
+        options.num_ctx,
+        OVERVIEW_NUM_PREDICT,
+        len(system_prompt(OVERVIEW_SYSTEM_PROMPT, options.instructions)) + 800,
     )
     total = len(wanted) + (1 if server else 0)
     results: list[DescribeResult] = []
@@ -560,26 +555,29 @@ def describe_overviews(
         if progress is not None:
             progress(len(results), total, result)
 
-    jobs = [
-        _Job(
-            key=f"{PACKAGE_OVERVIEW_PREFIX}{name}",
-            package=name,
-            path=overview_doc_path(options.docs_dir, name),
-            facts=package_facts_text(summaries[name]),
-            prompt_facts=package_facts_text(summaries[name], purposes, budget),
-            template=PACKAGE_PROMPT_TEMPLATE,
-            spec=PACKAGE_SPEC,
-            kind="package",
+    jobs: list[DraftJob[OverviewNarrative]] = []
+    for name in wanted:
+        package_facts = package_facts_text(summaries[name])
+        glossary = options.glossary.note(package_facts)
+        jobs.append(
+            _job(
+                "package",
+                f"{PACKAGE_OVERVIEW_PREFIX}{name}",
+                name,
+                overview_doc_path(options.docs_dir, name),
+                package_facts,
+                package_facts_text(summaries[name], purposes, budget - len(glossary.text)),
+                glossary,
+                options,
+            )
         )
-        for name in wanted
-    ]
     if options.parallel > 1 and len(jobs) > 1:
         with ThreadPoolExecutor(max_workers=options.parallel) as pool:
-            for result in pool.map(lambda job: _describe_one(job, session, options), jobs):
+            for result in pool.map(lambda job: write_draft(job, session, options), jobs):
                 report(result)
     else:
         for job in jobs:
-            report(_describe_one(job, session, options))
+            report(write_draft(job, session, options))
     if server:
         # Package overviews written above are read back here, so the server prompt sees them.
         package_purposes = {
@@ -587,62 +585,49 @@ def describe_overviews(
             for name, doc in package_overview_docs(options.docs_dir, summaries).items()
             if (line := doc.purpose_line())
         }
-        job = _Job(
-            key=SERVER_OVERVIEW,
-            package="",
-            path=overview_doc_path(options.docs_dir, None),
-            facts=server_facts_text(summaries),
-            prompt_facts=server_facts_text(summaries, package_purposes, budget),
-            template=SERVER_PROMPT_TEMPLATE,
-            spec=SERVER_SPEC,
-            kind="server",
+        server_facts = server_facts_text(summaries)
+        glossary = options.glossary.note(server_facts)
+        job = _job(
+            "server",
+            SERVER_OVERVIEW,
+            "",
+            overview_doc_path(options.docs_dir, None),
+            server_facts,
+            server_facts_text(summaries, package_purposes, budget - len(glossary.text)),
+            glossary,
+            options,
         )
-        report(_describe_one(job, session, options))
+        # In a dry run those above are not written, so this prompt is not yet the real one.
+        waits = any(result.outcome is DescribeOutcome.PLANNED for result in results)
+        report(write_draft(job, session, options, context_planned=waits))
     return results, session.stats
 
 
-def _describe_one(job: _Job, session: ModelSession, options: DescribeOptions) -> DescribeResult:
-    existing = read_doc(job.path)
-    current = facts_hash(job.facts)
-    block = facts_markdown_block(job.kind, job.facts)
-    shortened = "left out to fit the context window" in job.prompt_facts
-    if existing is not None and (
-        existing.protected or (existing.facts_hash == current and not options.redo_drafts)
-    ):
-        _refresh_facts(job.path, existing, block, current)
-        outcome = DescribeOutcome.PROTECTED if existing.protected else DescribeOutcome.UNCHANGED
-        return DescribeResult(job.key, outcome, job.path)
-    messages = [
-        {"role": "system", "content": system_prompt(OVERVIEW_SYSTEM_PROMPT, options.instructions)},
-        {"role": "user", "content": job.template.format(facts=job.prompt_facts)},
-    ]
-    started = time.perf_counter()
-    narrative, from_cache, (outcome, note) = job.spec.ask(session, messages, job.prompt_facts)
-    seconds = None if from_cache else time.perf_counter() - started
-    if narrative is None:
-        if existing is not None:
-            _refresh_facts(job.path, existing, block, current)
-        return DescribeResult(job.key, outcome, None, note, shortened, seconds)
-    doc = new_doc(
-        job.key, job.package, narrative, model=options.model, facts=job.facts, facts_markdown=block
+def _job(
+    kind: str,
+    key: str,
+    package: str,
+    path: Path,
+    facts: str,
+    prompt_facts: str,
+    glossary: GlossaryNote,
+    options: DescribeOptions,
+) -> DraftJob[OverviewNarrative]:
+    server = kind == "server"
+    return DraftJob(
+        key=key,
+        package=package,
+        path=path,
+        facts=facts,
+        prompt_facts=prompt_facts,
+        block=facts_markdown_block(kind, facts),
+        system=system_prompt(OVERVIEW_SYSTEM_PROMPT, options.instructions),
+        template=SERVER_PROMPT_TEMPLATE if server else PACKAGE_PROMPT_TEMPLATE,
+        spec=SERVER_SPEC if server else PACKAGE_SPEC,
+        finish=lambda narrative: narrative,
+        shortened="left out to fit the context window" in prompt_facts,
+        glossary=glossary,
     )
-    if existing is not None:
-        doc.notes = existing.notes
-        doc.extra_front_matter = existing.extra_front_matter
-    write_doc(job.path, doc)
-    outcome = DescribeOutcome.CACHED if from_cache else DescribeOutcome.GENERATED
-    return DescribeResult(job.key, outcome, job.path, None, shortened, seconds)
-
-
-def _refresh_facts(path: Path, doc: ServiceDoc, block: str, current: str) -> None:
-    doc.facts_markdown = block
-    doc.current_facts_hash = current
-    write_doc(path, doc)
-
-
-def _budget_chars(num_ctx: int, overhead_chars: int) -> int:
-    tokens = num_ctx - OVERVIEW_NUM_PREDICT - PROMPT_MARGIN_TOKENS
-    return max(tokens * CHARS_PER_TOKEN - overhead_chars, 1000)
 
 
 def _sorted_counts(counts: Counter[str]) -> tuple[tuple[str, int], ...]:

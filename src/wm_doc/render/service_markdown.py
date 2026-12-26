@@ -43,6 +43,7 @@ from wm_doc.ir import (
 )
 from wm_doc.render.document_markdown import document_markdown_filename
 from wm_doc.render.flow_markdown import render_decisions_section
+from wm_doc.render.flow_outline import flow_outline, render_flow_outline
 from wm_doc.render.jdbc_markdown import render_jdbc_section, render_key_findings
 from wm_doc.render.service_summary import derived_layer, render_service_summary
 
@@ -279,6 +280,12 @@ Signature from specification `{{ service.specification }}`.
 [DOT source]({{ call_graph[1] }})
 
 {% endif %}
+{% if flow_text %}
+## How It Runs
+
+{{ flow_text }}
+
+{% endif %}
 {% if decisions_text %}
 ## Decisions
 
@@ -404,27 +411,32 @@ def render_service_markdown(
     description_text = _text_display(service.description)
     logic = compute_flow_logic(service)
     lineage = compute_flow_lineage(service, logic, signatures, writes=writes)
-    scenarios = compute_flow_scenarios(service, logic, lineage, signatures, writes=writes)
     callers = [
         analysed[dependency.source_service]
         for dependency in incoming_dependencies
         if analysed is not None and dependency.source_service in analysed
     ]
-    inputs = (
-        compute_decision_inputs(
-            service,
-            logic,
-            lineage,
-            callers=callers,
-            signatures=signatures or {},
-            writes=writes or {},
+    # The full analysis, with the ids, rules and certainty behind the plain-words flow.
+    decisions_text = ""
+    if verbose:
+        scenarios = compute_flow_scenarios(service, logic, lineage, signatures, writes=writes)
+        inputs = (
+            compute_decision_inputs(
+                service,
+                logic,
+                lineage,
+                callers=callers,
+                signatures=signatures or {},
+                writes=writes or {},
+            )
+            if analysed is not None
+            else ()
         )
-        if analysed is not None
-        else ()
-    )
+        decisions_text = render_decisions_section(logic, lineage, scenarios, inputs=inputs)
     return _TEMPLATE.render(
         service=service,
-        decisions_text=render_decisions_section(logic, lineage, scenarios, inputs=inputs),
+        flow_text=render_flow_outline(flow_outline(service, logic, lineage)),
+        decisions_text=decisions_text,
         verbose=verbose,
         doc=doc,
         doc_badge=doc_badge(doc) if doc is not None else "",
@@ -562,11 +574,22 @@ def doc_badge(doc: ServiceDoc) -> str:
             "**Approved, but the facts have changed since.** Review the description against "
             "the facts below."
         )
+    if state in (DocState.DRAFT_STALE, DocState.EDITED_STALE):
+        kind = "Edited draft, not yet approved" if doc.edited else "Draft, not reviewed"
+        return (
+            f"**{kind}, and older than the facts.** Written by {model} before the facts on this "
+            "page changed. Where they differ, the facts are right."
+        )
     unverified = ", ".join(f"`{name}`" for name in doc.unverified_names)
     if unverified:
         return (
             f"**Draft with unverified names, not reviewed.** Written by {model}; it names "
             f"things that are not in the facts ({unverified}). Check it before relying on it."
+        )
+    if doc.unverified_flow:
+        return (
+            f"**Draft that does not match the facts, not reviewed.** Written by {model}; the "
+            "description file says what is wrong. Check it before relying on it."
         )
     if state is DocState.EDITED:
         return f"**Edited draft, not yet approved.** First written by {model}."
@@ -578,10 +601,11 @@ def doc_badge(doc: ServiceDoc) -> str:
 
 def doc_body(doc: ServiceDoc) -> str:
     """The narrative with its headings moved one level down, plus any human notes."""
-    from wm_doc.service_docs import NOTES_PLACEHOLDER
+    from wm_doc.service_docs import NOTES_PLACEHOLDER, without_flow_ids
 
     body = "\n".join(
-        f"#{line}" if line.startswith("## ") else line for line in doc.narrative.splitlines()
+        f"#{line}" if line.startswith(("## ", "### ")) else line
+        for line in without_flow_ids(doc.narrative).splitlines()
     ).strip()
     notes = doc.notes.strip()
     if notes and notes != NOTES_PLACEHOLDER:
@@ -1043,7 +1067,8 @@ def _flow_outline(flow_tree: FlowNode | None) -> str:
         elif node.exit_label is not None:
             detail_parts.append(f"from={_text_display(node.exit_label) or '(label withheld)'}")
         detail = f" ({'; '.join(detail_parts)})" if detail_parts else ""
-        lines.append(f"- {indent}`{node.id}` {node.type.value}{detail}")
+        line = f"- {indent}`{node.id}` {node.type.value}{detail}"
+        lines.append(" ".join(line.splitlines()))  # a label may hold line breaks
         if depth >= MAX_OUTLINE_DEPTH:
             if node.children:
                 lines.append(f"- {indent}  ... depth limit reached")

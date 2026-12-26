@@ -10,6 +10,7 @@ Layout under the output folder:
     data/services/<id>.json    one file per service
     data/flows/<id>.json       the conditional flow of a FLOW service that has one
     data/packages/<id>.json    one file per package
+    data/entries/<id>.json     one file per trigger or exposed service
     data/overview.json         server overview description and skipped packages
 
 Only these names are ever removed or replaced. The output folder may not be inside the
@@ -66,6 +67,8 @@ def render_data_files(bundle: ExplorerBundle) -> dict[str, bytes]:
         files[f"services/{identifier}.json"] = dump(detail)
     for identifier, content in bundle.flows.items():
         files[f"flows/{identifier}.json"] = content
+    for identifier, content in bundle.entries.items():
+        files[f"entries/{identifier}.json"] = content
     for identifier, package in bundle.packages.items():
         files[f"packages/{identifier}.json"] = dump(package)
     lines = "".join(f"{path} {hashlib.sha256(files[path]).hexdigest()}\n" for path in sorted(files))

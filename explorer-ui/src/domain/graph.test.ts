@@ -208,5 +208,6 @@ function syntheticIndex(services: number, edges: number): GraphIndex {
     services: entries,
     packages: [],
     tables: [],
+    entries: [],
   });
 }

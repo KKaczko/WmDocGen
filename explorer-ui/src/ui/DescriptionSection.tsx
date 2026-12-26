@@ -13,11 +13,14 @@ export const TITLES: Record<Section["key"], string> = {
   areas: "Business areas",
   entryPoints: "Entry points",
   systemsAndData: "Systems and data",
+  comesIn: "What comes in",
+  whatHappens: "What happens",
+  decisions: "Decisions",
+  failures: "When something fails",
 };
 
 export const WARNINGS: Partial<Record<Description["state"], string>> = {
-  stale:
-    "The facts of this service changed after the description was approved. Check it against the facts below.",
+  stale: "The facts changed after the description was approved. Check it against the facts below.",
   draft: "Nobody has reviewed this description yet. Check it against the facts below.",
   edited: "This draft was edited by hand but not yet approved.",
 };
@@ -56,6 +59,27 @@ export function DescriptionSection({
           {warning}
         </p>
       ) : null}
+      <UnverifiedNotes description={description} />
+      {(["purpose", "usage", "dataEffects"] as const).map((key) => (
+        <SectionBody key={key} section={sections.get(key)} />
+      ))}
+      <p className="muted small">
+        Written by <code>{description.model}</code>
+        {description.detail !== null ? ` (detail: ${description.detail})` : ""}.
+      </p>
+    </section>
+  );
+}
+
+/** What is known to be wrong with a draft: it failed the checks, or its facts changed. */
+export function UnverifiedNotes({ description }: { description: Description }) {
+  return (
+    <>
+      {description.factsChanged && description.state !== "stale" ? (
+        <p className="warning" role="note">
+          The facts changed after this text was written. Where they differ, the facts are right.
+        </p>
+      ) : null}
       {description.unverifiedNames.length > 0 ? (
         <p className="warning" role="note">
           The model used names that are not in the facts:{" "}
@@ -68,14 +92,13 @@ export function DescriptionSection({
           . Check them before relying on this text.
         </p>
       ) : null}
-      {(["purpose", "usage", "dataEffects"] as const).map((key) => (
-        <SectionBody key={key} section={sections.get(key)} />
-      ))}
-      <p className="muted small">
-        Written by <code>{description.model}</code>
-        {description.detail !== null ? ` (detail: ${description.detail})` : ""}.
-      </p>
-    </section>
+      {description.factsMismatch ? (
+        <p className="warning" role="note">
+          This draft does not match the facts; its description file says where. Check it before
+          relying on this text.
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -114,14 +137,30 @@ function SectionBody({ section }: { section: Section | undefined }) {
 export function Blocks({ section }: { section: Section }) {
   return (
     <>
-      {section.paragraphs.map((paragraph, index) => (
+      <TextBlock paragraphs={section.paragraphs} items={section.items} />
+      {section.parts.map((part, index) => (
+        <div key={String(index)} className="flow-part">
+          <h4>
+            <RichText segments={part.heading} />
+          </h4>
+          <TextBlock paragraphs={part.paragraphs} items={part.items} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+function TextBlock({ paragraphs, items }: Pick<Section, "paragraphs" | "items">) {
+  return (
+    <>
+      {paragraphs.map((paragraph, index) => (
         <p key={`p-${String(index)}`}>
           <RichText segments={paragraph} />
         </p>
       ))}
-      {section.items.length > 0 ? (
+      {items.length > 0 ? (
         <ol>
-          {section.items.map((item, index) => (
+          {items.map((item, index) => (
             <li key={`i-${String(index)}`}>
               <RichText segments={item} />
             </li>

@@ -16,6 +16,9 @@ It produces two things:
   it does to which data and where, its main steps and error handling, plus a plain-text comment
   ready to paste into the service's Comments field in Designer. You review, edit and approve
   these files; approved text is never overwritten.
+- **One description per entry point** (`wm-doc entrypoints`): for each trigger and REST or SOAP
+  endpoint, what comes in, what runs in which order, which decisions are taken, which systems
+  are touched and what happens on an error. This is the place to start reading a server.
 - **Package and server overviews** (`wm-doc overview`): the same kind of reviewed file for each
   package and for the whole server, drafted from the package facts and the services' Purpose
   lines.
@@ -33,7 +36,7 @@ uv run wm-doc --help
 ```
 
 Graphviz (`dot`) is optional and only needed for `--render-graphs`. An Ollama server is needed
-only for `describe` and `overview`.
+only for `describe`, `entrypoints` and `overview`.
 
 ## Short commands with `make`
 
@@ -55,12 +58,16 @@ make
 ```powershell
 make stats
 make describe PACKAGE=OrdersCore
+make entrypoints PACKAGE=OrdersCore
 make approve SERVICE=orders.api:createOrder
 make explorer
 ```
 
+`make docs PACKAGE=OrdersCore` (or `ALL=1`) runs `describe`, `entrypoints` and `overview` in one
+go; see [Running it again](#running-it-again) for the other `docs` commands.
+
 A value on the command line replaces the one in `.env` for that command, and `ARGS` adds any
-other option: `make describe PACKAGE=OrdersCore DETAIL=thorough ARGS="--redo-drafts"`. Every
+other option: `make describe PACKAGE=OrdersCore DETAIL=thorough ARGS="--with-callees"`. Every
 command is printed before it runs. `make approve` takes only names typed with it, never the
 `PACKAGE` of `.env`. Git ignores `.env` and `service-docs/`; `.env.example` documents every
 setting.
@@ -96,8 +103,18 @@ Point the commands at the server's `packages` directory, or a copy of it.
    services: every service in the Integration Server 10.15 Built-In Services Reference, plus the
    WmJDBCAdapter, EDI and `wm.server.*` services seen in real packages). If `stats` lists some as missing, describe them in your own file (see
    `examples/platform-services.yml`) and pass it with `--platform-services` to `stats`,
-   `analyze`, `describe`, `overview` and `status`. A changed description changes the facts:
-   unapproved drafts are redrafted, and approved ones show as "approved, facts changed".
+   `analyze`, `describe`, `entrypoints`, `overview` and `status`. A changed description changes
+   the facts: unapproved drafts are redrafted, and approved ones show as "approved, facts
+   changed".
+
+   **Explain your abbreviations.** The model cannot know what `KRS`, `polNo` or `SARA` mean in
+   your names. Copy `examples/glossary.yml` to `glossary.yml` (Git ignores it), write one
+   `TERM: meaning` per line, and pass it with `--glossary` to `describe`, `entrypoints` and
+   `overview` (or set `GLOSSARY` in `.env`). Each prompt gets only the terms that occur in the
+   names it is about, at most 40, so the file may be long; a prompt in which no term occurs is
+   exactly the prompt without a glossary. A meaning explains a word, it is not a fact: approved
+   descriptions never become outdated when the glossary changes, while unedited drafts whose
+   terms changed are written again on the next run with `--glossary`.
 
 3. **Check the model server.**
 
@@ -122,16 +139,31 @@ Point the commands at the server's `packages` directory, or a copy of it.
    application each call goes to.
 
    For FLOW services the model sees the BRANCH decisions, their cases and the calls with ids
-   (`D1`, `D1.c2`, `C3`), and returns each detailed-flow item with the ids it is about. The
-   tool writes the condition in front of the item ("When `/request/status` is `ACTIVE` (D1):
-   ..."), so a condition is never paraphrased, and checks the items against the facts before
-   the answer is accepted: every id exists, each call sits in the case it runs in, and every
+   (`D1`, `D1.c2`, `C3`), and returns each detailed-flow item with the ids it is about. These
+   ids are only a language between the tool and the model: with them the tool can check the
+   answer, and none of them is written to a description. The tool writes the condition in
+   front of the item in words ("When `/request/status` is `ACTIVE`: ..."), so a condition is
+   never paraphrased, and checks the items against the facts before the answer is accepted: every id exists, each call sits in the case it runs in, and every
    call that matters is listed (all levels with a detailed flow). `thorough` and `deep` also
    reject values that are not in the facts, "always" for a call that runs only under a
    condition, a decision that chooses calls but has no item, an item that names a call which
    runs only in another case, and items out of the order the steps run (cases of one BRANCH
    and the transformers of one MAP may come in any order). A failed check shares the one
    corrective retry; a cached answer is checked again before it is reused.
+
+   A large FLOW service (more than 20 calls that matter, or one whose steps would not fit the
+   context window) is described in parts. The tool cuts the flow where the flow itself has a
+   boundary, asks about one part at a time (each prompt also says what the earlier parts do
+   and what their calls returned), and then asks once for the purpose, main steps and error
+   handling of the whole, from the described parts. The file reads as one text: its detailed
+   flow has a heading and a short summary per part. A part whose answer fails the checks is
+   written by the tool from the FLOW and says so, so it does not cost the others. Such a
+   service takes one request per part plus one; every accepted part is cached, so an
+   interrupted run continues with the next part. `brief` has no detailed flow and never uses
+   parts.
+
+   Drafts written before this keep their text (old ids are removed from it without asking the
+   model); `--update-drafts` writes them again, large services then in parts.
 
    How much is written, and how long it takes:
 
@@ -144,7 +176,7 @@ Point the commands at the server's `packages` directory, or a copy of it.
 
    The model's reasoning is never stored; only its final answer is checked and kept. Each
    draft records its level in the front matter (`detail:`). Switching levels does not rewrite
-   unchanged drafts; add `--redo-drafts`.
+   unchanged drafts; add `--update-drafts`.
 
    `--instructions my-style.md` adds your own instructions to the prompt (at most 4,000
    characters), for example the audience, terms to use or what to emphasise. They never
@@ -168,7 +200,50 @@ Point the commands at the server's `packages` directory, or a copy of it.
    wm-doc status D:\...\packages --docs-dir service-docs     # writes service-docs/STATUS.md
    ```
 
-6. **Write package and server overviews** once a package's services are described (the
+6. **Describe the entry points** once the services they start are described (the prompt uses
+   their Purpose lines).
+
+   ```powershell
+   wm-doc entrypoints D:\...\packages --package OrdersCore --model qwen3.8:27b --docs-dir service-docs --external-systems external-systems.yml --glossary glossary.yml
+   wm-doc approve --docs-dir service-docs --service entry:orders.triggers:onOrder
+   ```
+
+   An entry point is a trigger with a handler service, a legacy REST v1 handler, a service that a
+   descriptor or another artifact names, or a service declared in `processes.yml`. Services that
+   merely have no caller are not: nothing in the packages says how they are started.
+
+   If you know which packages start your processing, say so with patterns in the `--config` file
+   (`CONFIG` in `.env`; a file with this section alone changes no other setting):
+
+   ```yaml
+   entryPoints:
+     packages: ["*Channel*", "*HUB*"]     # FLOW services in them that nothing else starts
+     services: ["acme.batch.*:start*"]    # these services, also when something calls them
+     exclude: ["*:test*"]                 # but never these
+   ```
+
+   Patterns are matched without case, and the ones with `*` need quotes. A package pattern
+   leaves out the services that another analysed service calls or a trigger starts, so helpers
+   of such a package get no page; name a called service under `services` to include it. `analyze`,
+   `entrypoints`, `status` and `explorer build` print what each pattern matched, so a typo shows
+   at once. The page says that the configuration declares the service, and that what starts it is
+   not known.
+
+   Choose what to describe with `--entry <full name>` (repeatable), `--package` or `--all`; the
+   site lists all entry points in `entry-points.md`, with the same facts, also before any text is
+   written.
+
+   The tool follows the work through every service it passes: the calls in order with the
+   conditions they run under, the BRANCH decisions that choose what runs, the data and systems
+   touched, and TRY/CATCH and EXIT steps. The model words these facts. The tool writes which
+   field a decision tests and the cases the model left out, and rejects values, names and
+   decision numbers that are not in the facts.
+
+   Two limits: retries and error settings of a trigger are not read, and a web service
+   descriptor may also name services for *outgoing* calls (a consumer), which the tool cannot
+   tell from endpoints. Such a page says only which descriptor names the service.
+
+7. **Write package and server overviews** once a package's services are described (the
    overview prompt uses their Purpose lines, approved text first; services without a
    description use their generated summary).
 
@@ -183,25 +258,76 @@ Point the commands at the server's `packages` directory, or a copy of it.
    overview after the package overviews, from their Purpose lines. Package facts that do not
    fit `--num-ctx` are shortened (the service list first) and reported.
 
-7. **Publish.**
+8. **Publish.**
 
    ```powershell
    wm-doc analyze D:\...\packages --output site --docs-dir service-docs --external-systems external-systems.yml --render-graphs svg
    wm-doc export-comments --docs-dir service-docs --output designer-comments
    ```
 
-   Service and package pages show their description with its review status, and `index.md`
-   shows the server overview and a table of packages. `service-catalogue.md` lists every
-   service's purpose. `designer-comments/<Package>.txt` holds the comment texts to paste into
-   Designer. With `--render-graphs`, every service page also gets a call graph: the service, the
-   services it calls (two levels; platform helpers folded into one node), the systems and data
-   it touches, and the services and entry points that reach it.
+   Service, entry-point and package pages show their description with its review status, and
+   `index.md` shows the server overview, the entry points and a table of packages.
+   `service-catalogue.md` lists every service's purpose. `designer-comments/<Package>.txt` holds
+   the comment texts to paste into Designer. With `--render-graphs`, every service page also
+   gets a call graph: the service, the services it calls (two levels; platform helpers folded
+   into one node), the systems and data it touches, and the services and entry points that reach
+   it.
 
-8. **Keep it current.** After code changes, run `describe` and `overview` again: unchanged
-   drafts are kept, changed drafts are regenerated, and approved or edited texts are kept while
-   their facts block is refreshed. `status` lists approved texts whose facts have changed so you
-   can review them. Rewording a service description does not mark its package overview as
-   changed; use `overview --redo-drafts` to redraft unapproved overviews from new Purpose lines.
+9. **Keep it current.** After code changes, run the same commands again (`make docs`). Only what
+   changed is asked again; see the next section.
+
+## Running it again
+
+`describe`, `entrypoints` and `overview` ask the model only where something is missing. A normal
+run writes:
+
+- what has no description yet, and unedited drafts whose facts changed;
+- drafts that did not pass the checks, once there is a new question to ask (below);
+- with `--glossary`, unedited drafts whose terms got another meaning.
+
+Everything else keeps its text and gets a fresh facts block. Approved and edited texts are never
+rewritten; `status` lists those whose facts changed. A new model, another detail level, new
+instructions or an updated wm-doc do not start a rewrite by themselves: the run only says how
+many drafts were written with something else.
+
+| Goal | Option | With make (`PACKAGE=` or `ALL=1`) |
+| --- | --- | --- |
+| Only what is missing or changed | none | `make docs` |
+| See how much would be written and why; the model is not asked, nothing is written | `--dry-run` | `make docs-preview` |
+| Also drafts made with another model, detail level, prompts or instructions | `--update-drafts` | `make docs-update` |
+| A clean generation: every unedited draft, with new answers instead of cached ones | `--regenerate` | `make docs-regenerate` |
+| Only what the model failed at, for example with a stronger model | `--rejected --model <name>` | `make docs-rejected` (`STRONG_MODEL` in `.env`) |
+
+- Every one of them can be interrupted: the same command continues where it stopped.
+  `--regenerate` does nothing once every draft belongs to the generation; an updated wm-doc,
+  another model, detail level or other instructions make it a new one.
+- `--dry-run` combines with the others: `make docs-regenerate ALL=1 ARGS=--dry-run`. Each command
+  looks at the files as they are now, and an answer that fails the checks costs one more request
+  than counted.
+- `--refresh` asks the model again for what the run writes anyway, instead of using the cache.
+  `--redo-drafts` rewrites every unedited draft and may use the cache. Neither remembers how far
+  it got; `--regenerate` does.
+- Rewording a service description does not mark its package overview as changed; use
+  `overview --redo-drafts` to redraft unapproved overviews from new Purpose lines.
+
+**When an answer does not pass the checks.** After one corrective retry the answer is refused.
+The tool remembers that, never what the answer said, and does not ask the same question again. It
+asks again when the question changes (the service, the Purpose line of a service it calls, the
+model, detail level, glossary, instructions or prompts), after an update of wm-doc, or with
+`--refresh`. `status` lists what is left without a good description, with the reason and the model,
+and `--rejected` describes exactly those:
+
+```powershell
+make docs-rejected ALL=1                       # with STRONG_MODEL
+make docs-rejected ALL=1 KEEP_UNVERIFIED=1     # and keep, marked, what still does not pass
+```
+
+A draft that passed the checks is never replaced by an answer that did not, with or without
+`--keep-unverified`, as long as the service is unchanged. In a large service described in parts, a
+refused part is written by the tool from the FLOW; a new text with more such parts than the
+present one does not replace it either, and `status` and `--rejected` include these services. When the service did change and the new
+answer is refused, the earlier text stays and says that it is older than its facts: in the file,
+on the page, in the Explorer and in `status`.
 
 ## Description files
 
@@ -228,17 +354,29 @@ facts_basis: 2           # the hash also covers the FLOW's decisions and call co
 <!-- wm-doc:facts:end -->
 ```
 
+Entry points use the same format:
+`service-docs/<Package>/_entrypoints/<namespace folders>/<name>.md` (`service: entry:<full name>`,
+sections Purpose, What comes in, What happens, Decisions, Systems and data, When something
+fails). Their facts block holds the facts of the entry-point page; moving code without changing
+what it does leaves an approved text approved.
+
+A draft written with a glossary also has `glossary_hash` in its front matter: the hash of the
+meanings its prompt carried. `written_with` is the hash of the prompts and instructions,
+`generation` names the `--regenerate` run a draft belongs to, and `kept_against` lists model and
+prompt combinations whose answer was refused while this text stayed. `_rejected.json` lists the
+descriptions whose last answer was refused, with the reason. Leave these to the tool.
+
 Overviews use the same format: `service-docs/<Package>/_package.md` (`service: package:<Package>`,
 sections Purpose, Main capabilities, Entry points, Systems and data) and `service-docs/_server.md`
 (`service: server`, with Business areas instead of Main capabilities). Their facts block holds
 the package or server facts the draft was written from.
 
 - An answer that names something the facts do not contain, or whose detailed flow does not
-  match the facts, is rejected after one retry. With `describe --keep-unverified` it is
-  written anyway as a draft marked with what is wrong (`unverified_names` and
-  `unverified_flow` in the front matter and a notice at the top); it is asked again on the
-  next run until it passes, and approving it removes the marks. Answers that fail the
-  disclosure scan are never kept.
+  match the facts, is rejected after one retry. With `--keep-unverified` it is written
+  anyway, where there is no good description, as a draft marked with what is wrong
+  (`unverified_names` and `unverified_flow` in the front matter and a notice at the top).
+  Approving it removes the marks. Answers that fail the disclosure scan are never kept. See
+  [Running it again](#running-it-again).
 - Names are checked on the whole answer. Only then is each field cut to its cap from
   `describe.fieldLimits` in the `--config` file (Purpose and Usage 400 characters, What it
   does to data 900, Error handling 300, a step 200, a detailed-flow item and the Designer
@@ -254,7 +392,6 @@ the package or server facts the draft was written from.
   and review it first. Nothing is moved silently.
 - A draft you edited, or an approved file, is never regenerated. To get a fresh draft, set
   `status: draft` and restore or delete the text, or delete the file.
-- `--redo-drafts` regenerates unedited drafts even when their facts did not change.
 - Files contain no timestamps; the same inputs give the same files.
 
 ## Where the facts come from
@@ -290,9 +427,10 @@ operation, or "Not analysed") and the error handling ("not analysed").
 | `stats` | Counts and names to plan the work |
 | `analyze` | Technical documentation site (`--docs-dir` adds descriptions; `--verbose` adds mapping and FLOW detail; `--target-*` publishes a focused subset) |
 | `describe` | Draft or refresh service description files with a model |
+| `entrypoints` | Draft or refresh one description per trigger and exposed service with a model |
 | `overview` | Draft or refresh package overviews and the server overview with a model |
-| `approve` | Mark descriptions approved (`--service package:<P>` or `--service server` for overviews) |
-| `status` | Report missing, draft, edited, approved and outdated descriptions and overviews |
+| `approve` | Mark descriptions approved (`--service entry:<name>` for an entry point, `--service package:<P>` or `--service server` for overviews) |
+| `status` | Report missing, draft, edited, approved and outdated descriptions, entry points and overviews, and answers that did not pass the checks |
 | `export-comments` | Designer comment texts per package |
 | `provider-probe` | Check how a model server can be reached |
 | `probe-shapes` | Key layout of triggers, descriptors and adapter services (no values) |
@@ -301,9 +439,10 @@ operation, or "Not analysed") and the error handling ("not analysed").
 
 ## Explorer (preview)
 
-A static web app to search the server, read packages and services, and move from a service
-to what it calls and what calls it, with a bounded call graph around each service. Try it
-on generated demo data (safe to show anyone), then on your packages:
+A static web app to search the server, read packages and services, and move from a service to what
+it calls and what calls it, with a bounded call graph around each service. Its entry point pages
+show what happens when a message or request arrives. Try it on generated demo data (safe to show
+anyone), then on your packages:
 
 ```bash
 wm-doc explorer demo -o out/explorer-demo
@@ -312,7 +451,8 @@ wm-doc explorer build C:/GIt/ESB -o out/explorer --docs-dir service-docs
 ```
 
 Open `http://127.0.0.1:8765/`. An explorer built from your packages is internal data: the app
-says so on every page. Details: `docs/explorer.md`.
+says so on every page. It shows approved descriptions only, unless you pass `--descriptions all`
+(`DESCRIPTIONS=all` in `.env`), which adds the drafts, marked. Details: `docs/explorer.md`.
 
 ## Safety
 
@@ -326,7 +466,8 @@ says so on every page. Details: `docs/explorer.md`.
 - `explorer serve` listens on this computer only by default and then answers only requests
   addressed to `localhost`, `127.0.0.1` or `[::1]`.
 - Prompts and raw model responses are never stored; only validated text is cached
-  (`--cache-dir`, default under your user cache folder).
+  (`--cache-dir`, default under your user cache folder). Of a refused answer only the kind of
+  problem is kept.
 - A server token is read from an environment variable (`--api-key-env`), never from a flag, and
   is only sent over https or to a loopback address.
 
@@ -405,28 +546,35 @@ the services concerned changes ("approved, facts changed"). An `analysis.json` o
 cache written by an earlier version may still hold such values: run `analyze` again and
 delete old copies.
 
-`wm-doc analyze` writes `analysis.json` (schema `analysis.v13`; each fact is stored once, on
-the service, package or document it belongs to), `index.md`, `LIMITATIONS.md`,
-`entrypoints.md`, `artifacts.md`, `platform-services.md` (platform services the code calls,
-with their descriptions and callers), `packages/*.md`, `services/*.md`, `documents/*.md`,
-`graphs/*.dot` and `graphs/index.md`, `processes/*.md` when processes are declared,
-`service-catalogue.md` with `--docs-dir`, and with `--render-graphs` SVG/PNG graphs plus one call
-graph per service (`graphs/services/`). Before writing it removes only these generated files and
-directories; other files in the output directory are kept.
+`wm-doc analyze` writes `analysis.json` (schema `analysis.v13`; each fact is stored once, on the
+service, package or document it belongs to), `index.md`, `LIMITATIONS.md`, `entry-points.md` with
+one page per trigger and exposed service in `entry-points/`, `entrypoints.md` (services nothing
+calls), `artifacts.md`, `platform-services.md` (platform services the code calls, with their
+descriptions and callers), `packages/*.md`, `services/*.md`, `documents/*.md`, `graphs/*.dot` and
+`graphs/index.md`, `processes/*.md` when processes are declared, `service-catalogue.md` with
+`--docs-dir`, and with `--render-graphs` SVG/PNG graphs plus one call graph per service
+(`graphs/services/`). Before writing it removes only these generated files and directories; other
+files in the output directory are kept.
 
-A FLOW service page has a Decisions section: when each call runs, where the fields its BRANCH
-steps test come from, scenarios along dependent decisions, and, for a field the service takes
-from its caller, what each direct caller passes into it (a literal, a copy, or nothing set
-before the call). Only when one literal reaches the call with nothing in between that may
-change it does the page say which single case of a decision can run on that call.
+The page of a FLOW service with conditions, EXITs or TRY/CATCH has a "How It Runs" section: the
+calls in order, under the conditions they depend on, in plain words, and where the tested
+values may come from. Description files (in the facts block) and the Explorer show the same.
+
+`--verbose` adds the full analysis behind it as a Decisions section, for someone who checks the
+tool rather than reads the documentation. It uses ids (`D1`, `C3`) and cites the Integration
+Server rules it rests on: when each call runs, scenarios along dependent decisions, and, for a
+field the service takes from its caller, what each direct caller passes into it (a literal, a
+copy, or nothing set before the call). Only when one literal reaches the call with nothing in
+between that may change it does the page say which single case of a decision can run on that
+call.
 
 ## Analysis cache
 
-`stats`, `analyze`, `describe`, `overview`, `status` and `probe-shapes` start from a full
-analysis of the packages directory. The result is cached (gzip-compressed, one entry per
-packages directory and configuration) and reused while the tool version, the configuration, the
-`processes.yml` file and every package file (path, size, modification time) are unchanged; any
-change triggers a fresh analysis. The cache lives under `%LOCALAPPDATA%\wm-doc\analysis-cache`
+`stats`, `analyze`, `describe`, `entrypoints`, `overview`, `status` and `probe-shapes` start
+from a full analysis of the packages directory. The result is cached (gzip-compressed, one entry per
+packages directory and configuration) and reused while wm-doc's own code that reads packages, the
+configuration, the `processes.yml` file and every package file (path, size, modification time) are
+unchanged; any change triggers a fresh analysis, without the model. The cache lives under `%LOCALAPPDATA%\wm-doc\analysis-cache`
 (or `~/.cache/wm-doc/analysis-cache`); set `WM_DOC_ANALYSIS_CACHE_DIR` to move it, or pass
 `--no-analysis-cache` to analyse from scratch. It holds the same data as `analysis.json`, so keep
 it where `analysis.json` may be kept.

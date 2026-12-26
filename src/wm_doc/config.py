@@ -5,7 +5,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from wm_doc.ir import ClassificationMatch, ClassificationResult, Importance, Layer
 
@@ -62,10 +62,10 @@ class PackageSelectionConfig(BaseModel):
 
     def exclusion_reason(self, name: str, system_package: bool) -> str | None:
         """Return why a package is excluded, or None when it is analysed."""
-        if self.include and not any(_glob_match(pattern, name) for pattern in self.include):
+        if self.include and not any(glob_match(pattern, name) for pattern in self.include):
             return "not matched by the include patterns"
         for pattern in self.exclude:
-            if _glob_match(pattern, name):
+            if glob_match(pattern, name):
                 return f"matches exclude pattern `{pattern}`"
         if self.skipSystemPackages and system_package:
             return "system package (manifest.v3 system_package=yes)"
@@ -108,12 +108,36 @@ class DescribeConfig(BaseModel):
         return {"enabled": False} if value is False else value
 
 
+class EntryPointConfig(BaseModel):
+    """What the owner declares as the start of processing, by globs (matched without case).
+
+    Nothing in the packages may show how such services are started, so this is a statement of
+    the owner, never a guess from a name. See `entrypoints.find_entry_points`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Package names: their FLOW services that nothing in the analysed packages starts.
+    packages: list[str] = Field(default_factory=list)
+    # Service full names (`namespace:service`): FLOW and Java services, also called ones.
+    services: list[str] = Field(default_factory=list)
+    # Service full names that the two lists above never declare.
+    exclude: list[str] = Field(default_factory=list)
+
+    @field_validator("packages", "services", "exclude", mode="before")
+    @classmethod
+    def _one_pattern(cls, value: object) -> object:
+        return [value] if isinstance(value, str) else value
+
+
 class AppConfig(BaseModel):
     classification: ClassificationConfig = Field(default_factory=ClassificationConfig)
     extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
     packages: PackageSelectionConfig = Field(default_factory=PackageSelectionConfig)
     # Settings of `wm-doc describe` only; they never change the analysis or its cache.
     describe: DescribeConfig = Field(default_factory=DescribeConfig)
+    # Which services get an entry-point page; read from the finished analysis, never part of it.
+    entryPoints: EntryPointConfig = Field(default_factory=EntryPointConfig)
 
 
 # Generic defaults only. Project-specific namespace rules belong in a config file
@@ -139,13 +163,36 @@ DEFAULT_CONFIG = AppConfig(
 )
 
 
+class ConfigError(ValueError):
+    """A configuration file that cannot be used; the message names the place, not the value."""
+
+
 def load_config(path: Path | None) -> AppConfig:
+    """The configuration of *path*; a section the file leaves out keeps its default."""
     if path is None:
         return DEFAULT_CONFIG
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark is not None else ""
+        raise ConfigError(
+            f"The configuration is not valid YAML{where}. Put patterns with `*` in quotes, "
+            'for example "*Channel*".'
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigError("The configuration is not UTF-8 text.") from exc
     if not isinstance(data, dict):
-        raise ValueError("Configuration root must be a mapping.")
-    return AppConfig.model_validate(data)
+        raise ConfigError("Configuration root must be a mapping.")
+    data.setdefault("classification", DEFAULT_CONFIG.classification)
+    try:
+        return AppConfig.model_validate(data)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+            for error in exc.errors(include_input=False, include_url=False)[:5]
+        )
+        raise ConfigError(f"The configuration has invalid settings: {problems}.") from exc
 
 
 def classify_service(full_name: str, service_name: str, config: AppConfig) -> ClassificationResult:
@@ -170,7 +217,7 @@ def classify_service(full_name: str, service_name: str, config: AppConfig) -> Cl
     layer_match: ClassificationMatch | None = None
     for layer_name, patterns in config.classification.layers.items():
         for pattern in patterns:
-            if _glob_match(pattern, full_name):
+            if glob_match(pattern, full_name):
                 layer = layer_name
                 layer_match = ClassificationMatch(
                     category="layer",
@@ -199,7 +246,7 @@ def _match_rule_set(
         ("serviceName", service_name, rules.serviceName),
     ):
         for pattern in patterns:
-            if _glob_match(pattern, value):
+            if glob_match(pattern, value):
                 return ClassificationMatch(
                     category=category,
                     field=field_name,
@@ -210,5 +257,6 @@ def _match_rule_set(
     return None
 
 
-def _glob_match(pattern: str, value: str) -> bool:
+def glob_match(pattern: str, value: str) -> bool:
+    """Whether *value* matches the glob, without regard to case."""
     return fnmatchcase(value.casefold(), pattern.casefold())

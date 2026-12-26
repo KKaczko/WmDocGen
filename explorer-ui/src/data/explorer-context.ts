@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 
-import type { Manifest, SearchIndex, SearchPackage, SearchService } from "../contract";
+import type { Manifest, SearchEntry, SearchIndex, SearchPackage, SearchService } from "../contract";
 import type { Searcher } from "../domain/search";
 import type { ExplorerRepository } from "./repository";
 
@@ -14,6 +14,8 @@ export interface Explorer {
   readonly servicesByName: ReadonlyMap<string, readonly SearchService[]>;
   /** Exact package name -> its search entry. */
   readonly packagesByName: ReadonlyMap<string, SearchPackage>;
+  /** Exact name of a trigger or exposed service -> its search entry. */
+  readonly entriesByName: ReadonlyMap<string, SearchEntry>;
 }
 
 export const ExplorerContext = createContext<Explorer | null>(null);

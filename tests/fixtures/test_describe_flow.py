@@ -235,9 +235,9 @@ def test_a_correct_answer_passes_and_the_tool_writes_the_conditions(tmp_path: Pa
     text = setup.text()
     narrative = text.split("## Notes")[0]
     assert (
-        "1. When `/request/status` is `ACTIVE` (D1): Calls `systemA:validateOrder` and copies"
+        "1. When `/request/status` is `ACTIVE`: Calls `systemA:validateOrder` and copies"
     ) in narrative
-    assert "3. When `/validationStatus` is `OK` (D2): Calls `systemC:activateOrder`." in narrative
+    assert "3. When `/validationStatus` is `OK`: Calls `systemC:activateOrder`." in narrative
     assert '"calls"' not in narrative and "D1.c1" not in narrative
     assert f"{BASIS_KEY}: 2\n" in text
 
@@ -354,13 +354,22 @@ def test_keep_unverified_keeps_a_flow_that_stays_wrong_marked(tmp_path: Path) ->
     assert doc is not None
     assert doc.extra_front_matter.get(UNVERIFIED_FLOW_KEY)
     assert "**Unverified flow:**" in setup.text()
-    # It is asked again on the next run, and approving it clears the mark.
+    # The same question is not asked again, and approving the draft clears the mark.
     provider, outcome = setup.describe(_always(GOOD))
-    assert outcome is DescribeOutcome.GENERATED and len(provider.requests) == 1
-    setup.describe(_always(ONE_ITEM), keep_unverified=True, redo_drafts=True, no_cache=True)
+    assert outcome is DescribeOutcome.REJECTED_BEFORE and provider.requests == []
     approve_docs(setup.docs, services=[SUBJECT])
     doc = read_doc(setup.path())
     assert doc is not None and UNVERIFIED_FLOW_KEY not in doc.extra_front_matter
+
+
+def test_a_flow_that_matches_replaces_a_marked_draft(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    setup.describe(_always(ONE_ITEM), keep_unverified=True)
+
+    provider, outcome = setup.describe(_always(GOOD), refresh=True)
+
+    assert outcome is DescribeOutcome.GENERATED and len(provider.requests) == 1
+    assert "**Unverified flow:**" not in setup.text()
 
 
 def test_ids_written_with_brackets_or_in_lower_case_are_read(tmp_path: Path) -> None:
@@ -441,7 +450,7 @@ def test_case_and_exit_ids_in_calls_are_read_by_their_shape(tmp_path: Path) -> N
 
     assert outcome is DescribeOutcome.GENERATED
     assert len(provider.requests) == 1
-    assert "When `/stop` is `STOP` (D3): Stops the service." in setup.text()
+    assert "When `/stop` is `STOP`: Stops the service." in setup.text()
 
 
 def test_an_exit_under_the_wrong_case_fails(tmp_path: Path) -> None:
@@ -540,7 +549,7 @@ def test_a_cached_answer_that_fails_the_checks_of_today_is_asked_again(
     provider, outcome = setup.describe(_always(GOOD), redo_drafts=True)
 
     assert provider.requests  # the cached answer was not used
-    assert outcome is DescribeOutcome.REJECTED
+    assert outcome is DescribeOutcome.KEPT  # the text itself passed when it was written
 
 
 def test_brief_descriptions_have_no_flow_and_no_flow_checks(tmp_path: Path) -> None:

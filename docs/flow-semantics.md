@@ -134,7 +134,7 @@ label or a decision inside a loop.
 
 ### Rule status and the facts hash
 
-The `### Decisions` part of a description file's facts block is refreshed on every run but is
+The `### How it runs` part of a description file's facts block is refreshed on every run but is
 not part of its facts hash. Description files written since stage 4 (`facts_basis: 2`) hash the
 pseudo-code facts together with the control model as canonical JSON (`flow_answers.logic_json`):
 decisions, cases with their conditions, calls with the conditions they run under, and exits.

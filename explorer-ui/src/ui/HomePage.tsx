@@ -55,6 +55,20 @@ export function HomePage() {
           missing="No reviewed server overview. Run `wm-doc overview --server` and approve it to show one here."
         />
       ) : null}
+      <section className="section" aria-labelledby="start-title">
+        <SectionHeading id="start-title" source="analysis">
+          Entry points
+        </SectionHeading>
+        {search.entries.length > 0 ? (
+          <p>
+            <Link to="/e">What happens when work arrives</Link>: {search.entries.length} triggers
+            and endpoints, each with what comes in, what runs, what is decided and what happens on
+            an error.
+          </p>
+        ) : (
+          <p className="muted">No trigger or endpoint was found in the analysed packages.</p>
+        )}
+      </section>
       <section className="section" aria-labelledby="coverage-title">
         <SectionHeading id="coverage-title" source="analysis">
           Coverage

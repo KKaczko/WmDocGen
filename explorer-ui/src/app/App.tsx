@@ -7,6 +7,8 @@ import type { ExplorerRepository } from "../data/repository";
 import { ContractMismatchError } from "../data/repository";
 import { useResource } from "../data/use-resource";
 import { createSearcher } from "../domain/search";
+import { EntryListPage } from "../ui/EntryListPage";
+import { EntryPage } from "../ui/EntryPage";
 import { HomePage } from "../ui/HomePage";
 import { Layout } from "../ui/Layout";
 import { NotFoundPage } from "../ui/NotFoundPage";
@@ -24,6 +26,8 @@ const router = createHashRouter([
       { path: "s/:name", element: <ServicePage /> },
       { path: "p/:name", element: <PackagePage /> },
       { path: "t/:name", element: <TablePage /> },
+      { path: "e", element: <EntryListPage /> },
+      { path: "e/:name", element: <EntryPage /> },
       { path: "*", element: <NotFoundPage /> },
     ],
   },
@@ -38,6 +42,7 @@ async function loadExplorer(repository: ExplorerRepository): Promise<Explorer> {
     searcher: createSearcher(search),
     servicesByName: indexServicesByName(search.services),
     packagesByName: new Map(search.packages.map((item) => [item.name, item])),
+    entriesByName: new Map(search.entries.map((item) => [item.name, item])),
   };
 }
 

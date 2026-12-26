@@ -52,6 +52,25 @@ Subsystems:
   context window and checks name grounding, `wm_doc.service_docs` reads and writes description
   files, `wm_doc.describer` runs describe/approve/status/export, and `wm_doc.disclosure` scans
   model text before it is cached or written.
+- Entry points: `wm_doc.entrypoints` finds the triggers, the exposed services and those the owner
+  declares with patterns (`entryPoints` in the configuration, not part of the analysis or its
+  cache key). Per entry point, and across every service the work passes through, it reads what
+  comes in, the calls in order with their conditions, the decisions, the effects and the failure
+  handling; nothing is stored in `analysis.json`. `wm_doc.entrypoint_docs` drafts one description file for each,
+  `wm_doc.render.entry_markdown` writes the site pages, and the explorer exports the same facts.
+- `wm_doc.drafting` is the shared path of entry-point and overview files (keep, redraft or
+  refresh; fit the facts to the context window; one validated request).
+- `wm_doc.refresh` decides for all three kinds of description files when one is written again
+  (`draft_need`), what a draft was written with (`Recipe`, front matter `written_with`), which
+  clean generation it belongs to (`generation_id`), and lists refused answers
+  (`RejectionLog`, `_rejected.json`). A refused question is remembered next to the answer cache as
+  `<key>.refused.json` with the kind of problem and the version of the checks, never the answer.
+- `wm_doc.code_version` hashes the source of named modules and of every wm_doc module they
+  import. The analysis cache key uses it for the code that reads packages, `refresh` for the code
+  that builds prompts and checks answers.
+- `wm_doc.glossary` reads the owner's `TERM: meaning` file and picks, per prompt, the terms that
+  occur in the word parts of the names in the facts. Meanings are appended after the facts; they
+  are part of the prompt and its cache key, never of a facts hash.
 - `wm_doc.ollama_provider` talks to Ollama `/api/chat` with `stream:false`, JSON schema
   `format`, `temperature=0`, per-request `num_ctx`, safe URL validation, disabled
   redirects/proxies, bounded diagnostics, loopback-only defaults, and an optional base path and
@@ -80,8 +99,8 @@ Subsystems:
 - The explorer (`wm_doc.explorer`, M13 PoC) projects the analysis and facts into the
   `wm-doc-explorer.v1` data contract (manifest, search index, one file per service) and copies
   the prebuilt React app (`explorer-ui/` source) next to it; see `docs/explorer.md`.
-- The CLI exposes `wm-doc scan`, `stats`, `analyze`, `describe`, `approve`, `status`,
-  `export-comments`, `provider-probe`, `probe-shapes` and `explorer build|demo|serve`.
+- The CLI exposes `wm-doc scan`, `stats`, `analyze`, `describe`, `entrypoints`, `overview`,
+  `approve`, `status`, `export-comments`, `provider-probe`, `probe-shapes` and `explorer build|demo|serve`.
 
 ## Analysis Schema
 
@@ -351,8 +370,8 @@ services:
   tables with access, binds, substitutions, clauses, notes); only identifiers are stored.
   `fixed_conditions` reads the comparisons with a value written in the SQL on demand, only
   where the SQL text itself is shown; they are never stored. `SQL_ANALYSIS_VERSION` and
-  `adapters.ADAPTER_READING_VERSION` are part of the analysis cache key: raise them with every
-  change to what is read. `tests/unit/test_sql_against_sqlglot.py` compares the reading with
+  `adapters.ADAPTER_READING_VERSION` are part of the analysis cache key, like the hash of the
+  reading code itself (`code_version`). `tests/unit/test_sql_against_sqlglot.py` compares the reading with
   `sqlglot`, a development dependency only.
 - `jdbc_facts.py` derives findings and caller uses on demand (never stored). It is the one
   place that joins the parallel arrays with the SQL reading (`bind_links`,
@@ -428,9 +447,12 @@ read together with its CATCH and FINALLY blocks, in the sibling form and in the 
 SUCCESS form: a CATCH runs only when something in the TRY may fail, and FINALLY runs unless
 every way out of the TRY and its CATCHes is EXIT `$flow` with FAILURE. A transformer whose
 outputs are not linked never runs, and EXIT `$iteration` ends only the current iteration.
-`render/flow_markdown.py` writes the "Decisions" section of service pages (between Calls and
-Data and Systems Touched) and the rule table in `LIMITATIONS.md`. Case labels and step labels
-appear only when the free-text policy includes them, always inside code spans.
+`render/flow_outline.py` turns the control model into the one view readers get: the steps in
+order, in plain words, without ids, rules or certainty ("How It Runs" on service pages between
+Calls and Data and Systems Touched, `### How it runs` in the facts block of description files,
+and the Explorer). `render/flow_markdown.py` writes the technical "Decisions" section of
+`--verbose` pages, with all of those, and the rule table in `LIMITATIONS.md`. Case labels and
+step labels appear only when the free-text policy includes them, always inside code spans.
 
 `flow_lineage.py` adds, for every field a decision tests, where it may come from. It follows
 MAPCOPY sources back a bounded number of steps (demand-driven, at most 200 fields per service),
@@ -450,8 +472,8 @@ path below every other followed document, and a call whose summary writes such a
 called service may change any field (S16), so the
 calls between the last certain definition and the decision are listed as a caveat. Steps with
 a scope and loops nested too deeply are not followed; the fields they may change get an
-unknown origin. The page shows "Where `/x` comes from" under each decision; description files
-show a one-line summary per field in the facts block.
+unknown origin. A `--verbose` page shows "Where `/x` comes from" under each decision; the
+plain view has one line per field ("Where the values it decides on may come from").
 
 `flow_scenarios.py` combines decisions into scenarios, but only along data dependencies: a
 decision depends on an earlier one when an origin of a field it tests (or of a field copied into
@@ -467,8 +489,8 @@ holds one observed, included literal on every path and a value label differs fro
 scenario lists its calls, how it ends (an EXIT, a missing switch failing the BRANCH, a LOOP that
 may fail on a missing array), the calls whose responses it depends on, a feasibility (possible,
 conditional, unresolved) and the assumed rules it rests on. Decisions inside loops and
-independent decisions are never combined. The service page shows the tables under
-`### Scenarios` in the Decisions section.
+independent decisions are never combined. A `--verbose` page shows the tables under
+`### Scenarios` in the Decisions section; they are not computed otherwise.
 
 Stage 7 adds conservative facts across services. `flow_writes.py` summarizes, callees first,
 the pipeline fields each fully analysed FLOW or Java service may write or drop; any platform
@@ -491,4 +513,18 @@ come from the facts, no "always" for a call that runs only under a condition, no
 call of another case, items in the order the steps run) as part of the answer's single
 corrective retry; a cached answer is checked again before it is reused. Drafts
 record `facts_basis: 2`: their hash covers the pseudo-code facts and the control model as
-canonical JSON without rule ids or statuses.
+canonical JSON without rule ids or statuses. The ids never reach a reader: conditions are
+written in words (`item_texts`), and an id the model copied into its text becomes the name it
+stands for (`name_ids`).
+
+`flow_parts.py` and `describe_parts.py` describe a large FLOW service in parts (more than
+`LARGE_CALLS` = 20 calls that matter, or steps that would be cut to fit the prompt). The
+pseudo-code lines of the service (`pseudocode.flow_step_lines`) are split at step boundaries,
+outer ones first and never right after a heading, into parts of at most 12 calls and 24,000
+characters (at most 20 parts; beyond that parts grow). A part that starts inside a block
+repeats the headings around it. Each part is one request with its own checks (only its own ids
+count), the summaries of earlier parts and what earlier calls returned; services an item is
+about but does not name are added to its text by the tool. The last request
+writes the purpose, main steps and error handling from the described parts. A rejected part is
+written by the tool (`tool_steps`); a provider failure stops the service, and the accepted
+parts stay in the cache. Prompts and facts hashes of other services are unchanged.

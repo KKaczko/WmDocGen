@@ -1,4 +1,8 @@
-"""The "Decisions" section of a service page, from the derived control model (`flow_logic`).
+"""The technical "Decisions" section of a `--verbose` service page (`flow_logic`).
+
+Readers get the flow in plain words from `render.flow_outline`; this section is the evidence
+behind it, with the ids, rules and certainty of the control model. The describe prompt and its
+checks (`flow_answers`) use the same ids and wording.
 
 Conditions are shown as written in the FLOW and never evaluated. Every row says how certain it
 is; rows resting on an Integration Server rule not yet confirmed on 10.15 name the assumption.
@@ -107,9 +111,7 @@ MAX_VARIABLES_SHOWN = 5
 MAX_ORIGINS_SHOWN = 8
 MAX_SOURCE_ORIGINS = 4
 MAX_ORIGIN_LINES = 30  # chain lines under one field
-MAX_SUMMARY_ORIGINS = 4
 MAX_COPY_DEPTH_SHOWN = 5  # nesting of "where the copied field comes from" lines
-MAX_FACT_CASES = 40  # cases per decision in a description file's facts block
 
 ORIGINS_INTRO = (
     'Under each decision, "Where ... comes from" lists what may have set each field it tests '
@@ -554,27 +556,16 @@ def _source_lines(
     return lines
 
 
-def origin_text(
-    logic: FlowLogic,
-    origin: Origin,
-    *,
-    brief: bool = False,
-    literals: bool = True,
-    certainty: bool = True,
-) -> str:
-    """One origin in words: what, where, when it runs and how certain it is.
-
-    `literals=False` never names a mapping literal (the explorer); `certainty=False` leaves
-    out the closing "(certainty; assumption)" for callers that show it apart.
-    """
-    text = _origin_what(logic, origin, brief=brief, literals=literals)
+def origin_text(logic: FlowLogic, origin: Origin, *, brief: bool = False) -> str:
+    """One origin in words: what, where, when it runs and how certain it is."""
+    text = _origin_what(logic, origin, brief=brief)
     if not brief:
         extras = [_NOTE_SUFFIX[note] for note in origin.notes if note in _NOTE_SUFFIX]
         if extras:
             text += f" ({'; '.join(extras)})"
     if origin.guard.terms:
         text += f", only when {guard_text(logic, origin.guard)}"
-    if brief or not certainty:
+    if brief:
         return text
     level = origin_certainty(origin)
     label = origin_assumptions(origin)
@@ -589,10 +580,7 @@ def origin_assumptions(origin: Origin) -> str | None:
     return assumption_label(sort_rules((*origin.rules, *origin.guard.rules)))
 
 
-LITERAL_NOT_EXPORTED = "(literal, not exported)"
-
-
-def _origin_what(logic: FlowLogic, origin: Origin, *, brief: bool, literals: bool = True) -> str:
+def _origin_what(logic: FlowLogic, origin: Origin, *, brief: bool) -> str:
     kind = origin.kind
     where = _where(logic, origin)
     call = _call_name(logic, origin.call_id)
@@ -604,10 +592,6 @@ def _origin_what(logic: FlowLogic, origin: Origin, *, brief: bool, literals: boo
             )
         elif origin.value is None:
             what = "set to a value the literal policy does not show"
-        elif not literals:
-            what = f"set to a literal {LITERAL_NOT_EXPORTED}"
-            if origin.template:
-                what = f"set from a template {LITERAL_NOT_EXPORTED}"
         elif origin.template:
             what = f"set from the template {code_span(origin.value)}"
         else:
@@ -738,78 +722,6 @@ def calls_text(logic: FlowLogic, call_ids: tuple[str, ...], more: bool) -> str:
     return f"{text} and more" if more else text
 
 
-def origin_summary(logic: FlowLogic, lineage: FlowLineage, variable: VariableOrigins) -> str:
-    """One line for the facts block of a description file."""
-    blocked = not_followed(variable)
-    if blocked is not None:
-        return blocked[0].lower() + blocked[1:].rstrip(".")
-    origins = [lineage.origin(origin_id) for origin_id in variable.origins]
-    if variable.unique:
-        text = f"comes from: {origin_text(logic, origins[0], brief=True)}"
-    elif len(origins) == 1 and origins[0].kind is OriginKind.CALLER:
-        text = "not set by this service before; present only if the caller supplies it"
-    else:
-        shown = "; ".join(
-            origin_text(logic, origin, brief=True) for origin in origins[:MAX_SUMMARY_ORIGINS]
-        )
-        hidden = len(origins) - min(len(origins), MAX_SUMMARY_ORIGINS)
-        text = f"may come from: {shown}" + (f"; and {hidden} more" if hidden else "")
-    if variable.calls_in_between:
-        calls = ", ".join(variable.calls_in_between)
-        more = " and more" if variable.more_calls_in_between else ""
-        text += f"; calls before it may change it: {calls}{more}"
-    return text
-
-
-def render_decision_facts(logic: FlowLogic | None, lineage: FlowLineage | None) -> str:
-    """The "### Decisions" part of a description file's facts block, or ""."""
-    if logic is None or not logic.significant or not logic.decisions:
-        return ""
-    lines = [
-        "### Decisions",
-        "",
-        "Read from the FLOW; conditions as written and never evaluated. The service page gives "
-        "the reasons and the assumptions.",
-        "",
-    ]
-    for decision in logic.decisions[:MAX_DECISIONS_SHOWN]:
-        head = f"- {decision_title(decision)}"
-        if decision.guard.terms:
-            head += f", evaluated only when {guard_text(logic, decision.guard)}"
-        lines.append(head)
-        for case in decision.cases[:MAX_FACT_CASES]:
-            calls = [call_ref(logic, call_id) for call_id in case.call_ids[:MAX_CASE_CALLS]]
-            hidden = len(case.call_ids) - min(len(case.call_ids), MAX_CASE_CALLS)
-            if hidden:
-                calls.append(f"and {hidden} more")
-            never = " (never runs)" if case.unreachable_rule else ""
-            lines.append(
-                f"  - {case.id} {_flat(condition_text(decision, case))}{never}: "
-                f"{', '.join(calls) or 'no calls'}"
-            )
-        if len(decision.cases) > MAX_FACT_CASES:
-            lines.append(f"  - ... and {len(decision.cases) - MAX_FACT_CASES} more case(s)")
-        if decision.falls_through:
-            text = "  - no case matches: nothing runs"
-            if decision.missing_fails:
-                field = code_span(decision.switch.text()) if decision.switch else "the switch"
-                text += f"; if {field} is missing, the BRANCH fails"
-            lines.append(text)
-        if lineage is not None:
-            for variable in lineage.for_decision(decision.id)[:MAX_VARIABLES_SHOWN]:
-                lines.append(
-                    f"  - {code_span(variable.path.text())}: "
-                    f"{origin_summary(logic, lineage, variable)}"
-                )
-    if len(logic.decisions) > MAX_DECISIONS_SHOWN:
-        lines.append(f"- ... and {len(logic.decisions) - MAX_DECISIONS_SHOWN} more decision(s)")
-    return "\n".join(lines)
-
-
-def _flat(text: str) -> str:
-    return " ".join(text.split())
-
-
 # --- guards --------------------------------------------------------------------------------
 
 
@@ -866,6 +778,49 @@ def term_text(logic: FlowLogic, term: GuardTerm) -> str:
     if kind is GuardKind.MAY_BE_SKIPPED:
         return f"{_ids(term.exit_ids)} did not leave the enclosing step first"
     return "not analysed (nested too deeply)"
+
+
+def plain_guard_text(logic: FlowLogic, guard: Guard) -> str:
+    """`guard_text` for readers who do not see the decision, call and EXIT ids; "" if none.
+
+    `when `/status` is `NEW`, once per element of `/lines``. The same conditions in the same
+    words; the service page gives the certainty and the rules behind them.
+    """
+    return ", ".join(dict.fromkeys(_plain_term(logic, term) for term in guard.terms))
+
+
+def _plain_term(logic: FlowLogic, term: GuardTerm) -> str:
+    kind = term.kind
+    if kind in (GuardKind.IN_CASE, GuardKind.NOT_CASES) and term.decision_id:
+        decision = logic.decision(term.decision_id)
+        conditions = " or ".join(
+            plain_condition(decision, logic.case(case_id)) for case_id in term.case_ids
+        )
+        if kind is GuardKind.IN_CASE:
+            return f"when {conditions}"
+        return f"unless {conditions} (that case leaves first)"
+    if kind is GuardKind.ON_FAILURE_OF:
+        return f"after {term_text(logic, term)}"
+    if kind is GuardKind.ONLY_IF_SUCCEEDED:
+        return f"only if {term_text(logic, term)}"
+    if kind is GuardKind.FINALLY:
+        return "in the FINALLY block"
+    if kind is GuardKind.PER_ITERATION:
+        if term.loop_path is not None:
+            return f"once per element of {code_span(term.loop_path.text())}"
+        return "once per iteration of the LOOP"
+    if kind is GuardKind.PER_ATTEMPT:
+        return "on each attempt of the REPEAT"
+    if kind is GuardKind.MAY_BE_SKIPPED:
+        return "unless an earlier EXIT left first"
+    return "under conditions that are not analysed (nested too deeply)"
+
+
+def plain_condition(decision: Decision, case: DecisionCase) -> str:
+    """`condition_text`, with the tested field also for `$default`."""
+    if case.condition.kind is ConditionKind.DEFAULT and decision.switch is not None:
+        return f"{code_span(decision.switch.text())} matches no other case"
+    return condition_text(decision, case)
 
 
 def certainty_text(guard: Guard, extra_rules: tuple[str, ...] = ()) -> str:
@@ -1174,7 +1129,7 @@ def scenario_end(logic: FlowLogic, scenario: Scenario) -> str:
     return text
 
 
-def ruled_text(logic: FlowLogic, item: RuledOut, *, literals: bool = True) -> str:
+def ruled_text(logic: FlowLogic, item: RuledOut) -> str:
     decision = logic.decision(item.decision_id)
     if item.case_id is None:
         what = f"no case of {decision.id} matches"
@@ -1183,9 +1138,8 @@ def ruled_text(logic: FlowLogic, item: RuledOut, *, literals: bool = True) -> st
     before = outcomes_text(logic, item.prefix)
     when = f"{before}; {what}" if before else what
     where = logic.step_text.get(item.node_id or "", "a step")
-    value = code_span(item.value) if literals else f"one literal {LITERAL_NOT_EXPORTED}"
     return (
-        f"{when}: {code_span(item.path)} is always {value} there (set in "
+        f"{when}: {code_span(item.path)} is always {code_span(item.value)} there (set in "
         f"{where}) ({rule_label(['S2'])})"
     )
 

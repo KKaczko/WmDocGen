@@ -301,8 +301,10 @@ def test_scoped_called_by_surgery_ignores_label_text(tmp_path: Path) -> None:
             name="Main\n## Called By\nX",
         ),
     )
-    page = render_service_markdown(pkg.analyze().services[0])
-
-    replaced = _replace_called_by_section(page, [], set())
-    assert "### Exits" in replaced
-    assert replaced.count("\n## Called By\n") == 1
+    service = pkg.analyze().services[0]
+    for verbose in (False, True):
+        page = render_service_markdown(service, verbose=verbose)
+        replaced = _replace_called_by_section(page, [], set())
+        assert "Main ## Called By X" in replaced
+        assert ("### Exits" in replaced) is verbose
+        assert replaced.count("\n## Called By\n") == 1

@@ -21,7 +21,9 @@ nothing is inferred from names.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict, deque
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from wm_doc.adapters import operation_phrase, sql_action, statement_label
@@ -153,7 +155,7 @@ def compute_service_facts(
         for name, service in services.items()
     }
     effects = _transitive_effects(services, own)
-    callers = _callers(services)
+    callers = direct_callers(services)
     entries = entry_markers(analysis)
     facts: dict[str, ServiceFacts] = {}
     for name in services:
@@ -442,7 +444,8 @@ def _dedupe(effects: list[DataEffect]) -> list[DataEffect]:
     return result
 
 
-def _callers(services: dict[str, FlowService]) -> dict[str, set[str]]:
+def direct_callers(services: Mapping[str, FlowService]) -> dict[str, set[str]]:
+    """Service -> the other analysed services that call it; only called services are listed."""
     callers: dict[str, set[str]] = defaultdict(set)
     for name, service in services.items():
         for dependency in service.unique_dependencies:
@@ -467,6 +470,22 @@ def rest_v1_endpoint(full_name: str) -> str | None:
     if method.startswith("any"):
         return f"{path} (any other HTTP method)"
     return f"HTTP {method} {path}"
+
+
+# In an effect known from a literal, a code span not preceded by "from " is the literal value
+# itself (see `_input_values`); mapped pipeline paths read "from `path`".
+_LITERAL_SPAN_RE = re.compile(r"(?<!from )`[^`]*`")
+LITERAL_PLACEHOLDER = "(literal, not exported)"
+
+
+def without_literals(effect: DataEffect) -> tuple[str, str]:
+    """The object and location of an effect with literal values left out (Explorer)."""
+    if "literal" not in effect.known_from:
+        return effect.object, effect.where
+    return (
+        _LITERAL_SPAN_RE.sub(LITERAL_PLACEHOLDER, effect.object),
+        _LITERAL_SPAN_RE.sub(LITERAL_PLACEHOLDER, effect.where),
+    )
 
 
 def entry_markers(analysis: AnalysisResult) -> dict[str, list[tuple[str, str]]]:

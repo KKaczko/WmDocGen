@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from wm_doc.overviews import PackageSummary
@@ -42,6 +42,7 @@ def render_package_page(
     purposes: Mapping[str, str],
     service_filenames: Mapping[str, str],
     package_filenames: Mapping[str, str],
+    entry_links: Sequence[str] = (),
 ) -> str:
     counts = summary.type_counts()
     lines = [f"# Package {summary.name}", ""]
@@ -83,6 +84,9 @@ def render_package_page(
             )
     else:
         lines.append("No service in this package is reached from outside it.")
+    if entry_links:
+        lines += ["", "What happens when work arrives, per trigger and endpoint:", ""]
+        lines += [f"- {link}" for link in entry_links]
     lines += [
         "",
         "## Services",
@@ -140,6 +144,7 @@ def write_package_markdown(
     docs_enabled: bool,
     purposes: Mapping[str, str],
     service_filenames: Mapping[str, str],
+    entry_links: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Path]:
     directory = output_dir / PACKAGES_DIR
     directory.mkdir(parents=True, exist_ok=True)
@@ -155,6 +160,7 @@ def write_package_markdown(
                 purposes=purposes,
                 service_filenames=service_filenames,
                 package_filenames=filenames,
+                entry_links=(entry_links or {}).get(name, ()),
             ),
             encoding="utf-8",
         )

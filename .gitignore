@@ -18,6 +18,9 @@ explorer-ui/test-results/
 explorer-ui/playwright-report/
 explorer-ui/.e2e/
 
-# Local settings (.env.example is the template) and descriptions of your own packages
+# Local settings (.env.example is the template), your configuration, glossary and descriptions
+# of your packages
 .env
+/wm-doc.yml
+/glossary.yml
 /service-docs/

@@ -2,9 +2,10 @@
 
 `stats`, `analyze`, `describe`, `status` and `probe-shapes` all start from a full analysis,
 which takes minutes for a server with a couple of thousand services but only seconds to
-reload. The cache key is a fingerprint of the tool and schema version, the configuration,
-the explicit `processes.yml`, and every file under the packages directory (relative path, size,
-modification time). Any change to a file therefore triggers a fresh analysis.
+reload. The cache key is a fingerprint of the code that reads packages (:mod:`wm_doc.code_version`,
+so an updated wm-doc never reuses what an older one read), the configuration, the explicit
+`processes.yml`, and every file under the packages directory (relative path, size, modification
+time). Any change to a file therefore triggers a fresh analysis.
 
 One entry is kept per packages directory and configuration, in the user's cache folder: a
 gzip-compressed file with one JSON line for the server-wide part of the analysis and one line
@@ -26,6 +27,7 @@ from pydantic import ValidationError
 from wm_doc import __version__
 from wm_doc.adapters import ADAPTER_READING_VERSION
 from wm_doc.analysis import analyze_path
+from wm_doc.code_version import code_fingerprint
 from wm_doc.config import AppConfig
 from wm_doc.idata_binary import IDATA_DECODER_VERSION
 from wm_doc.ir import ANALYSIS_SCHEMA_VERSION, AnalysisResult, AnalyzedPackage
@@ -53,7 +55,7 @@ def default_analysis_cache_dir() -> Path:
 def _config_settings(config: AppConfig) -> dict[str, object]:
     """The configuration as it shapes the analysis. `describe` settings never do, so a
     changed describe setting reuses the cached analysis."""
-    return config.model_dump(mode="json", exclude={"describe"})
+    return config.model_dump(mode="json", exclude={"describe", "entryPoints"})
 
 
 def input_fingerprint(
@@ -66,6 +68,7 @@ def input_fingerprint(
     settings = {
         "format": CACHE_FORMAT,
         "tool": __version__,
+        "code": code_fingerprint("analysis"),
         "schema": ANALYSIS_SCHEMA_VERSION,
         # A stronger guard must never reuse an analysis that kept values it now withholds.
         "secret_guard": SECRET_GUARD_STRATEGY_VERSION,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated
 
@@ -9,9 +10,10 @@ import typer
 
 from wm_doc.analysis_cache import analyze_cached, default_analysis_cache_dir
 from wm_doc.builtins import PlatformServicesError, use_platform_catalog
-from wm_doc.config import AppConfig, load_config
+from wm_doc.config import AppConfig, ConfigError, load_config
 from wm_doc.describer import (
     MAX_INSTRUCTIONS_CHARS,
+    REFUSED,
     STATE_ORDER,
     DescribeError,
     DescribeOptions,
@@ -30,6 +32,12 @@ from wm_doc.describer import (
 )
 from wm_doc.discovery import scan_path
 from wm_doc.effects import compute_service_facts
+from wm_doc.entrypoint_docs import describe_entry_points, entry_states, load_entry_docs
+from wm_doc.entrypoints import (
+    EntryPointReader,
+    declared_summary,
+    find_entry_points,
+)
 from wm_doc.explorer.build import ExplorerOptions, build_bundle
 from wm_doc.explorer.contract import ConditionValues, DescriptionsShown, SqlShown
 from wm_doc.explorer.ids import IdCollisionError
@@ -37,6 +45,7 @@ from wm_doc.explorer.inputs import explorer_inputs
 from wm_doc.explorer.serve import is_loopback, make_server
 from wm_doc.explorer.synthetic import (
     write_demo_descriptions,
+    write_demo_entries,
     write_demo_overviews,
     write_demo_packages,
 )
@@ -47,6 +56,7 @@ from wm_doc.external_systems import (
     ExternalSystemsError,
     load_external_systems,
 )
+from wm_doc.glossary import MAX_TERMS_PER_PROMPT, Glossary, GlossaryError, load_glossary
 from wm_doc.graph_publish import (
     GRAPH_RENDER_TIMEOUT_SECONDS,
     GraphAsset,
@@ -81,12 +91,21 @@ from wm_doc.output_cleanup import remove_managed_path as _remove_managed_path
 from wm_doc.overviews import (
     describe_overviews,
     overview_states,
+    package_facts_hash,
     package_overview_docs,
     progress_label,
+    server_facts_hash,
     service_purposes,
     summarize_packages,
 )
 from wm_doc.provider_probe import probe_provider
+from wm_doc.refresh import (
+    Need,
+    Rejection,
+    RejectionLog,
+    failure_in_text,
+    without_good_text,
+)
 from wm_doc.render.analysis_json import write_analysis_json
 from wm_doc.render.artifact_markdown import write_artifact_inventory
 from wm_doc.render.catalogue_markdown import SERVICE_CATALOGUE, write_service_catalogue
@@ -98,6 +117,13 @@ from wm_doc.render.dot import (
     write_scope_document_dot,
     write_scope_dot,
     write_scoped_process_dot,
+)
+from wm_doc.render.entry_markdown import (
+    ENTRY_POINTS_DIR,
+    ENTRY_POINTS_PAGE,
+    package_entry_links,
+    render_entry_index_section,
+    write_entry_point_markdown,
 )
 from wm_doc.render.graph_markdown import write_graph_index
 from wm_doc.render.index_markdown import (
@@ -136,8 +162,13 @@ from wm_doc.scope_analysis import (
     validate_scope_request,
 )
 from wm_doc.service_docs import (
+    ENTRY_PREFIX,
+    PACKAGE_OVERVIEW_PREFIX,
+    SERVER_OVERVIEW,
     DocState,
+    compare_with_facts,
     doc_path,
+    entry_doc_path,
     iter_docs,
     load_service_docs,
     overview_doc_path,
@@ -196,6 +227,28 @@ def _load_external_systems_or_exit(path: Path | None) -> ExternalSystemCatalog:
         raise typer.Exit(code=2) from exc
 
 
+GlossaryOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--glossary",
+        exists=True,
+        file_okay=True,
+        dir_okay=False,
+        readable=True,
+        help="YAML file with one `TERM: meaning` per line; the model gets the meanings of the "
+        "terms that occur in the facts it is asked about.",
+    ),
+]
+
+
+def _load_glossary_or_exit(path: Path | None) -> Glossary:
+    try:
+        return load_glossary(path)
+    except GlossaryError as exc:
+        typer.echo(f"GLOSSARY_INVALID: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+
 PlatformServicesOption = Annotated[
     Path | None,
     typer.Option(
@@ -248,6 +301,24 @@ def _analyze(
     return analysis
 
 
+def _load_config_or_exit(path: Path | None) -> AppConfig:
+    try:
+        return load_config(path)
+    except ConfigError as exc:
+        typer.echo(f"CONFIG_INVALID: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+
+def _echo_entry_patterns(analysis: AnalysisResult, config: AppConfig) -> None:
+    """What the `entryPoints` patterns matched, when the configuration has any."""
+    patterns = config.entryPoints
+    if patterns.packages or patterns.services:
+        typer.echo("Entry points declared in the configuration:")
+        sources = find_entry_points(analysis, patterns)
+        for line in declared_summary(analysis, patterns, sources):
+            typer.echo(f"- {line}")
+
+
 def _with_package_selection(
     config: AppConfig,
     include: list[str] | None,
@@ -278,8 +349,16 @@ MANAGED_ROOT_FILES = (
     "artifacts.md",
     "platform-services.md",
     "service-catalogue.md",
+    ENTRY_POINTS_PAGE,
 )
-MANAGED_ROOT_DIRS = ("services", "documents", "processes", "graphs", "packages")
+MANAGED_ROOT_DIRS = (
+    "services",
+    "documents",
+    "processes",
+    "graphs",
+    "packages",
+    ENTRY_POINTS_DIR,
+)
 
 
 def _default_provider_factory(
@@ -339,7 +418,7 @@ def scan(
     """Discover packages and artifact candidates without executing analyzed code."""
     _check_outside_packages_or_exit(packages_path, (output, "output folder"))
     app_config = _with_package_selection(
-        load_config(config), include_package, exclude_package, all_packages
+        _load_config_or_exit(config), include_package, exclude_package, all_packages
     )
     inventory = scan_path(packages_path, app_config.packages)
     output.mkdir(parents=True, exist_ok=True)
@@ -376,7 +455,7 @@ def stats(
     _check_outside_packages_or_exit(packages_path, (output, "report file"))
     _use_platform_services_or_exit(platform_services_file)
     app_config = _with_package_selection(
-        load_config(config), include_package, exclude_package, all_packages
+        _load_config_or_exit(config), include_package, exclude_package, all_packages
     )
     report = render_stats(_analyze(packages_path, app_config, no_cache=no_analysis_cache))
     if output is not None:
@@ -406,7 +485,7 @@ def probe_shapes(
     """Print node.ndf key paths of triggers, descriptors and adapters (no values)."""
     _check_outside_packages_or_exit(packages_path, (output, "report file"))
     app_config = _with_package_selection(
-        load_config(config), include_package, exclude_package, all_packages
+        _load_config_or_exit(config), include_package, exclude_package, all_packages
     )
     analysis = _analyze(packages_path, app_config, no_cache=no_analysis_cache)
     report = render_shapes(analysis, packages_path)
@@ -562,7 +641,7 @@ def analyze(
         typer.echo(f"{exc.code}: {exc.safe_message}", err=True)
         raise typer.Exit(code=2) from exc
     app_config = _with_package_selection(
-        load_config(config), include_package, exclude_package, all_packages
+        _load_config_or_exit(config), include_package, exclude_package, all_packages
     )
     external_catalog = _load_external_systems_or_exit(external_systems_file)
     _use_platform_services_or_exit(platform_services_file)
@@ -610,8 +689,11 @@ def analyze(
         verbose=verbose,
         docs_dir=docs_dir,
         external_systems=external_catalog,
+        packages_root=packages_path,
+        config=app_config,
     )
     typer.echo(report)
+    _echo_entry_patterns(analysis, app_config)
     if graph_failures:
         _echo_graph_failures(graph_failures)
         raise typer.Exit(code=1)
@@ -684,6 +766,22 @@ def _read_instructions_or_exit(path: Path | None) -> str:
     return text
 
 
+def _check_run_or_exit(command: str, redo: bool, update: bool, regenerate: bool) -> None:
+    if redo + update + regenerate > 1:
+        typer.echo(
+            f"{command}_INPUT_INVALID: choose at most one of --update-drafts, --regenerate and "
+            "--redo-drafts.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
+def _only_rejected(docs_dir: Path, paths: Mapping[str, Path]) -> list[str]:
+    """The keys in `paths` (description files) that `--rejected` selects."""
+    docs = {key: doc for key, path in paths.items() if (doc := read_doc(path)) is not None}
+    return without_good_text(paths, RejectionLog(docs_dir).read(), docs)
+
+
 def _duration(seconds: float) -> str:
     """42 s, 3 min 05 s, 2 h 07 min."""
     whole = int(round(seconds))
@@ -705,9 +803,11 @@ KeepUnverifiedOption = Annotated[
     typer.Option(
         "--keep-unverified",
         help=(
-            "Still write a draft whose answer names things the facts do not contain, or "
-            "whose detailed flow does not match the facts (after the retry), marked with "
-            "what is wrong. Answers that fail the disclosure scan are never kept."
+            "Where there is no good description, still write a draft whose answer names "
+            "things the facts do not contain, or whose detailed flow does not match the facts "
+            "(after the retry), marked with what is wrong. A draft that passed the checks is "
+            "never replaced by one that did not, and answers that fail the disclosure scan "
+            "are never kept."
         ),
     ),
 ]
@@ -715,7 +815,41 @@ RedoDraftsOption = Annotated[
     bool,
     typer.Option(
         "--redo-drafts",
-        help="Regenerate unedited drafts even when their facts did not change.",
+        help="Write every unedited draft again, from the cache where the question is the "
+        "same. --regenerate asks the model anew and can be continued.",
+    ),
+]
+UpdateDraftsOption = Annotated[
+    bool,
+    typer.Option(
+        "--update-drafts",
+        help="Also write the unedited drafts again that were made with another model, detail "
+        "level, prompts or instructions than this run uses. Run it again to continue.",
+    ),
+]
+RegenerateOption = Annotated[
+    bool,
+    typer.Option(
+        "--regenerate",
+        help="A clean generation: write every unedited draft again with new answers, not from "
+        "the cache. The same command continues an interrupted run and stops when all are done; "
+        "an updated wm-doc, another model or another detail level start over.",
+    ),
+]
+RejectedOption = Annotated[
+    bool,
+    typer.Option(
+        "--rejected",
+        help="Of the selection, only what has no good description because the model's answer "
+        "did not pass the checks (listed by `wm-doc status`). Use it with a stronger --model.",
+    ),
+]
+DryRunOption = Annotated[
+    bool,
+    typer.Option(
+        "--dry-run",
+        help="Only count what would be written and why. The model is not asked and no "
+        "description is changed.",
     ),
 ]
 OllamaUrlOption = Annotated[str, typer.Option("--ollama-url", help="Ollama provider URL.")]
@@ -737,7 +871,12 @@ NumCtxOption = Annotated[
 ]
 NoCacheOption = Annotated[bool, typer.Option("--no-cache", help="Disable cache reads and writes.")]
 RefreshOption = Annotated[
-    bool, typer.Option("--refresh", help="Ignore cached drafts and ask the model again.")
+    bool,
+    typer.Option(
+        "--refresh",
+        help="For what this run writes, ask the model again instead of using cached answers "
+        "and remembered rejections. It does not widen the run: see --regenerate.",
+    ),
 ]
 CacheDirOption = Annotated[
     Path | None, typer.Option("--cache-dir", help="Cache directory for validated drafts.")
@@ -799,9 +938,14 @@ def describe(
         ),
     ] = False,
     redo_drafts: RedoDraftsOption = False,
+    update_drafts: UpdateDraftsOption = False,
+    regenerate: RegenerateOption = False,
+    rejected: RejectedOption = False,
+    dry_run: DryRunOption = False,
     keep_unverified: KeepUnverifiedOption = False,
     detail: DetailOption = DetailLevel.STANDARD,
     instructions_file: InstructionsOption = None,
+    glossary_file: GlossaryOption = None,
     config: ConfigOption = None,
     processes_file: ProcessesFileOption = None,
     include_package: IncludePackageOption = None,
@@ -828,6 +972,7 @@ def describe(
     if not model.strip():
         typer.echo("DESCRIBE_INPUT_INVALID: --model must not be blank.", err=True)
         raise typer.Exit(code=2)
+    _check_run_or_exit("DESCRIBE", redo_drafts, update_drafts, regenerate)
     selectors = sum(
         1 for chosen in (bool(service), namespace is not None, package is not None, all_services)
         if chosen
@@ -840,7 +985,7 @@ def describe(
         )
         raise typer.Exit(code=2)
     app_config = _with_package_selection(
-        load_config(config), include_package, exclude_package, all_packages
+        _load_config_or_exit(config), include_package, exclude_package, all_packages
     )
     external_catalog = _load_external_systems_or_exit(external_systems_file)
     _use_platform_services_or_exit(platform_services_file)
@@ -857,8 +1002,17 @@ def describe(
         all_services=all_services,
         with_callees=with_callees,
     )
+    if rejected:
+        packages = {s.identity.full_name: s.identity.package for s in analysis.services}
+        selected = _only_rejected(
+            docs_dir, {name: doc_path(docs_dir, packages[name], name) for name in selected}
+        )
+        if not selected:
+            typer.echo(NONE_REJECTED)
+            return
 
     instructions = _read_instructions_or_exit(instructions_file)
+    glossary = _load_glossary_or_exit(glossary_file)
 
     def report_progress(position: int, total: int, result: DescribeResult) -> None:
         typer.echo(_progress_line(position, total, result.service, result))
@@ -882,15 +1036,20 @@ def describe(
                 no_cache=no_cache,
                 refresh=refresh,
                 redo_drafts=redo_drafts,
+                update_drafts=update_drafts,
+                regenerate=regenerate,
+                dry_run=dry_run,
+                rejected=rejected,
                 keep_unverified=keep_unverified,
                 detail=detail,
                 instructions=instructions,
+                glossary=glossary,
                 num_ctx=num_ctx,
                 timeout_seconds=timeout_seconds,
                 external_systems=external_catalog,
                 parallel=parallel,
             ),
-            progress=report_progress,
+            progress=None if dry_run else report_progress,
         )
     except OllamaProviderError as exc:
         typer.echo(f"{exc.code.value}: {exc.safe_message}", err=True)
@@ -898,6 +1057,9 @@ def describe(
     except DescribeError as exc:
         typer.echo(f"DESCRIBE_FAILED: {exc.safe_message}", err=True)
         raise typer.Exit(code=1) from exc
+    if dry_run:
+        _echo_preview("service(s)", results, describe_stats)
+        return
     _echo_generation_summary(
         f"Described {len(selected)} service(s) into {docs_dir} (detail: {detail.value}):",
         describe_stats,
@@ -960,6 +1122,7 @@ def _echo_generation_summary(
             for outcome in (
                 DescribeOutcome.GENERATED,
                 DescribeOutcome.UNVERIFIED,
+                DescribeOutcome.KEPT,
                 DescribeOutcome.REJECTED,
                 DescribeOutcome.FAILED,
             )
@@ -975,15 +1138,33 @@ def _echo_generation_summary(
         f"- new drafts: {counts.get(DescribeOutcome.GENERATED, 0)} generated, "
         f"{counts.get(DescribeOutcome.CACHED, 0)} from cache\n"
         f"- drafts kept (facts unchanged): {counts.get(DescribeOutcome.UNCHANGED, 0)}\n"
-        f"- approved or edited, kept: {counts.get(DescribeOutcome.PROTECTED, 0)}\n"
+        + (f"{_older_line(stats)}\n" if stats.older else "")
+        + f"- approved or edited, kept: {counts.get(DescribeOutcome.PROTECTED, 0)}\n"
         f"- rejected by validation: {counts.get(DescribeOutcome.REJECTED, 0)}\n"
-        f"- kept unverified (names or detailed flow): "
+        + (
+            f"- rejected before, not asked again: {before}\n"
+            if (before := counts.get(DescribeOutcome.REJECTED_BEFORE, 0))
+            else ""
+        )
+        + (
+            f"- earlier drafts kept, because the new answer was rejected: {kept}\n"
+            if (kept := counts.get(DescribeOutcome.KEPT, 0))
+            else ""
+        )
+        + f"- kept unverified (names or detailed flow): "
         f"{counts.get(DescribeOutcome.UNVERIFIED, 0)}\n"
         f"- generation failed: {counts.get(DescribeOutcome.FAILED, 0)}\n"
         f"- corrective retries: {stats.retried}\n"
         + (
             f"- detailed-flow passes (thorough): {stats.coverage_passes}\n"
             if stats.coverage_passes
+            else ""
+        )
+        + (
+            f"- large services described in parts: {stats.in_parts} ({stats.parts} parts"
+            + (f", {stats.parts_by_tool} written by the tool" if stats.parts_by_tool else "")
+            + ")\n"
+            if stats.in_parts
             else ""
         )
         + (
@@ -994,10 +1175,70 @@ def _echo_generation_summary(
             else ""
         )
         + f"- facts shortened to fit: {stats.shortened}\n"
-        f"- largest prompt: {max(tokens) if tokens else 'n/a'} tokens of {num_ctx}\n"
+        + (
+            f"- prompts with glossary terms: {stats.glossary_prompts}\n"
+            if stats.glossary_prompts
+            else ""
+        )
+        + (
+            f"- prompts with more than {MAX_TERMS_PER_PROMPT} glossary terms (the first ones "
+            f"were sent): {stats.glossary_cut}\n"
+            if stats.glossary_cut
+            else ""
+        )
+        + f"- largest prompt: {max(tokens) if tokens else 'n/a'} tokens of {num_ctx}\n"
         f"{timing}"
         f"{next_step}"
     )
+    if any(counts.get(outcome) for outcome in REFUSED):
+        typer.echo(
+            "Some answers did not pass the checks. `wm-doc status` lists them; add --rejected "
+            "and a stronger --model to describe only these again, and --keep-unverified to "
+            "keep, marked, what still does not pass."
+        )
+
+
+NONE_REJECTED = "Nothing to do: no description in the selection was rejected."
+MAX_PREVIEW_NAMES = 40
+
+
+def _older_line(stats: DescribeStats) -> str:
+    return (
+        "  of these written with another model, detail level, prompts or instructions: "
+        f"{stats.older} (--update-drafts writes them again)"
+    )
+
+
+def _echo_preview(noun: str, results: list[DescribeResult], stats: DescribeStats) -> None:
+    """What `--dry-run` found: how much would be written, and why."""
+    counts = stats.counts
+    planned = [item for item in results if item.outcome is DescribeOutcome.PLANNED]
+    lines = [
+        f"Dry run for {len(results)} {noun}: the model was not asked and nothing was written.",
+        f"- would be written: {len(planned)}"
+        + (
+            f", in about {stats.planned_requests} request(s) (an answer that fails the checks "
+            "adds one)"
+            if planned
+            else ""
+        ),
+        *(f"  {need.value}: {stats.needs[need]}" for need in Need if stats.needs.get(need)),
+        f"- from the cache, without a request: {counts.get(DescribeOutcome.CACHED, 0)}",
+        f"- kept (facts unchanged): {counts.get(DescribeOutcome.UNCHANGED, 0)}",
+        *([_older_line(stats)] if stats.older else []),
+        f"- approved or edited, kept: {counts.get(DescribeOutcome.PROTECTED, 0)}",
+        f"- rejected before, not asked again: {counts.get(DescribeOutcome.REJECTED_BEFORE, 0)}",
+    ]
+    if not stats.server_checked:
+        lines.append(
+            "- the model server did not answer, so answers in the cache could not be recognised"
+        )
+    if planned:
+        lines += ["", "Would be written:"]
+        lines += [f"- {item.service}: {item.note}" for item in planned[:MAX_PREVIEW_NAMES]]
+        if len(planned) > MAX_PREVIEW_NAMES:
+            lines.append(f"- and {len(planned) - MAX_PREVIEW_NAMES} more")
+    typer.echo("\n".join(lines))
 
 
 @app.command()
@@ -1023,7 +1264,13 @@ def overview(
         ),
     ] = False,
     redo_drafts: RedoDraftsOption = False,
+    update_drafts: UpdateDraftsOption = False,
+    regenerate: RegenerateOption = False,
+    rejected: RejectedOption = False,
+    dry_run: DryRunOption = False,
+    keep_unverified: KeepUnverifiedOption = False,
     instructions_file: InstructionsOption = None,
+    glossary_file: GlossaryOption = None,
     config: ConfigOption = None,
     processes_file: ProcessesFileOption = None,
     include_package: IncludePackageOption = None,
@@ -1050,6 +1297,7 @@ def overview(
     if not model.strip():
         typer.echo("OVERVIEW_INPUT_INVALID: --model must not be blank.", err=True)
         raise typer.Exit(code=2)
+    _check_run_or_exit("OVERVIEW", redo_drafts, update_drafts, regenerate)
     if (package and all_overviews) or not (package or all_overviews or server):
         typer.echo(
             "OVERVIEW_INPUT_INVALID: choose --package (repeatable) or --all, and/or --server.",
@@ -1057,7 +1305,7 @@ def overview(
         )
         raise typer.Exit(code=2)
     app_config = _with_package_selection(
-        load_config(config), include_package, exclude_package, all_packages
+        _load_config_or_exit(config), include_package, exclude_package, all_packages
     )
     external_catalog = _load_external_systems_or_exit(external_systems_file)
     _use_platform_services_or_exit(platform_services_file)
@@ -1070,8 +1318,22 @@ def overview(
             f"OVERVIEW_INPUT_INVALID: unknown package(s): {', '.join(missing)}", err=True
         )
         raise typer.Exit(code=2)
+    if rejected:
+        paths = {
+            f"{PACKAGE_OVERVIEW_PREFIX}{name}": overview_doc_path(docs_dir, name)
+            for name in selected
+        }
+        if server:
+            paths[SERVER_OVERVIEW] = overview_doc_path(docs_dir, None)
+        found = _only_rejected(docs_dir, paths)
+        server = SERVER_OVERVIEW in found
+        selected = [name for name in selected if f"{PACKAGE_OVERVIEW_PREFIX}{name}" in found]
+        if not found:
+            typer.echo(NONE_REJECTED)
+            return
 
     instructions = _read_instructions_or_exit(instructions_file)
+    glossary = _load_glossary_or_exit(glossary_file)
 
     def report_progress(position: int, total: int, result: DescribeResult) -> None:
         typer.echo(_progress_line(position, total, progress_label(result), result))
@@ -1095,14 +1357,19 @@ def overview(
                 no_cache=no_cache,
                 refresh=refresh,
                 redo_drafts=redo_drafts,
+                update_drafts=update_drafts,
+                regenerate=regenerate,
+                dry_run=dry_run,
+                keep_unverified=keep_unverified,
                 instructions=instructions,
+                glossary=glossary,
                 num_ctx=num_ctx,
                 timeout_seconds=timeout_seconds,
                 external_systems=external_catalog,
                 parallel=parallel,
             ),
             server=server,
-            progress=report_progress,
+            progress=None if dry_run else report_progress,
         )
     except OllamaProviderError as exc:
         typer.echo(f"{exc.code.value}: {exc.safe_message}", err=True)
@@ -1110,6 +1377,9 @@ def overview(
     except DescribeError as exc:
         typer.echo(f"OVERVIEW_FAILED: {exc.safe_message}", err=True)
         raise typer.Exit(code=1) from exc
+    if dry_run:
+        _echo_preview("overview(s)", results, overview_stats)
+        return
     _echo_generation_summary(
         f"Wrote {len(results)} overview(s) into {docs_dir}:",
         overview_stats,
@@ -1119,6 +1389,169 @@ def overview(
         run_seconds=time.perf_counter() - started,
         noun="overviews",
     )
+
+
+@app.command()
+def entrypoints(
+    packages_path: Annotated[
+        Path, typer.Argument(exists=True, file_okay=False, dir_okay=True, readable=True)
+    ],
+    model: ModelOption,
+    docs_dir: DocsDirOption = Path("service-docs"),
+    entry: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--entry", help="Describe this trigger or exposed service, by full name (repeatable)."
+        ),
+    ] = None,
+    package: Annotated[
+        list[str] | None,
+        typer.Option("--package", help="Describe the entry points of this package (repeatable)."),
+    ] = None,
+    all_entries: Annotated[
+        bool, typer.Option("--all", help="Describe every entry point.")
+    ] = False,
+    redo_drafts: RedoDraftsOption = False,
+    update_drafts: UpdateDraftsOption = False,
+    regenerate: RegenerateOption = False,
+    rejected: RejectedOption = False,
+    dry_run: DryRunOption = False,
+    keep_unverified: KeepUnverifiedOption = False,
+    instructions_file: InstructionsOption = None,
+    glossary_file: GlossaryOption = None,
+    config: ConfigOption = None,
+    processes_file: ProcessesFileOption = None,
+    include_package: IncludePackageOption = None,
+    exclude_package: ExcludePackageOption = None,
+    all_packages: AllPackagesOption = False,
+    no_analysis_cache: NoAnalysisCacheOption = False,
+    external_systems_file: ExternalSystemsOption = None,
+    platform_services_file: PlatformServicesOption = None,
+    ollama_url: OllamaUrlOption = "http://localhost:11434",
+    timeout_seconds: TimeoutOption = HTTP_TIMEOUT_SECONDS,
+    allow_remote_provider: AllowRemoteProviderOption = False,
+    num_ctx: NumCtxOption = DEFAULT_NUM_CTX,
+    no_cache: NoCacheOption = False,
+    refresh: RefreshOption = False,
+    cache_dir: CacheDirOption = None,
+    provider_kind: ProviderKindOption = "ollama",
+    api_key_env: ApiKeyEnvOption = None,
+    parallel: ParallelOption = 1,
+) -> None:
+    """Describe what happens when work arrives: one file per trigger and exposed service.
+
+    Run it after `describe`: the descriptions of the called services are used as context.
+    """
+    _check_outside_packages_or_exit(
+        packages_path, (docs_dir, "descriptions folder"), (cache_dir, "draft cache folder")
+    )
+    if not model.strip():
+        typer.echo("ENTRYPOINTS_INPUT_INVALID: --model must not be blank.", err=True)
+        raise typer.Exit(code=2)
+    _check_run_or_exit("ENTRYPOINTS", redo_drafts, update_drafts, regenerate)
+    if sum(1 for chosen in (bool(entry), bool(package), all_entries) if chosen) != 1:
+        typer.echo(
+            "ENTRYPOINTS_INPUT_INVALID: choose exactly one of --entry, --package or --all.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    app_config = _with_package_selection(
+        _load_config_or_exit(config), include_package, exclude_package, all_packages
+    )
+    external_catalog = _load_external_systems_or_exit(external_systems_file)
+    _use_platform_services_or_exit(platform_services_file)
+    instructions = _read_instructions_or_exit(instructions_file)
+    glossary = _load_glossary_or_exit(glossary_file)
+    analysis = _analyze(packages_path, app_config, processes_file, no_cache=no_analysis_cache)
+    sources = find_entry_points(analysis, app_config.entryPoints)
+    _echo_entry_patterns(analysis, app_config)
+    known = {p.name for p in analysis.packages}
+    missing = [name for name in entry or [] if name not in sources]
+    missing += [name for name in package or [] if name not in known]
+    if missing:
+        typer.echo(
+            f"ENTRYPOINTS_INPUT_INVALID: not an entry point or package: {', '.join(missing)} "
+            "(the site page entry-points.md lists the entry points)",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    selected = entry or [
+        name for name, source in sources.items() if all_entries or source.package in (package or [])
+    ]
+    if not selected:
+        typer.echo(
+            "No entry point was found in the selected packages. Name the packages or services "
+            "that start processing under `entryPoints` in the --config file "
+            "(see examples/wm-doc.yml)."
+        )
+        return
+    if rejected:
+        found = _only_rejected(
+            docs_dir,
+            {
+                f"{ENTRY_PREFIX}{name}": entry_doc_path(docs_dir, sources[name].package, name)
+                for name in selected
+            },
+        )
+        selected = [key.removeprefix(ENTRY_PREFIX) for key in found]
+        if not selected:
+            typer.echo(NONE_REJECTED)
+            return
+
+    def report_progress(position: int, total: int, result: DescribeResult) -> None:
+        label = result.service.removeprefix(ENTRY_PREFIX)
+        typer.echo(_progress_line(position, total, label, result))
+
+    started = time.perf_counter()
+    try:
+        provider = _model_provider(
+            ollama_url, allow_remote_provider, timeout_seconds, provider_kind, api_key_env
+        )
+        results, entry_stats = describe_entry_points(
+            analysis,
+            selected,
+            provider,
+            DescribeOptions(
+                model=model.strip(),
+                scan_root=packages_path,
+                config=app_config,
+                docs_dir=docs_dir,
+                cache_dir=None if no_cache else (cache_dir or default_describe_cache_dir()),
+                no_cache=no_cache,
+                refresh=refresh,
+                redo_drafts=redo_drafts,
+                update_drafts=update_drafts,
+                regenerate=regenerate,
+                dry_run=dry_run,
+                keep_unverified=keep_unverified,
+                instructions=instructions,
+                glossary=glossary,
+                num_ctx=num_ctx,
+                timeout_seconds=timeout_seconds,
+                external_systems=external_catalog,
+                parallel=parallel,
+            ),
+            progress=None if dry_run else report_progress,
+        )
+    except OllamaProviderError as exc:
+        typer.echo(f"{exc.code.value}: {exc.safe_message}", err=True)
+        raise typer.Exit(code=1) from exc
+    except DescribeError as exc:
+        typer.echo(f"ENTRYPOINTS_FAILED: {exc.safe_message}", err=True)
+        raise typer.Exit(code=1) from exc
+    if dry_run:
+        _echo_preview("entry point(s)", results, entry_stats)
+        return
+    _echo_generation_summary(
+        f"Described {len(results)} entry point(s) into {docs_dir}:",
+        entry_stats,
+        num_ctx,
+        "Next: review the drafts, approve them with `wm-doc approve --service entry:<name>`, "
+        "and publish with `wm-doc analyze ... --docs-dir`.",
+        run_seconds=time.perf_counter() - started,
+        noun="entry points",
+    )
+
 
 def _describe_selection(
     analysis: AnalysisResult,
@@ -1172,7 +1605,12 @@ def _describe_selection(
 def approve(
     docs_dir: DocsDirOption = Path("service-docs"),
     service: Annotated[
-        list[str] | None, typer.Option("--service", help="Approve this service (repeatable).")
+        list[str] | None,
+        typer.Option(
+            "--service",
+            help="Approve this service, `package:<Package>`, `server` or `entry:<name>` "
+            "(repeatable).",
+        ),
     ] = None,
     package: Annotated[
         str | None, typer.Option("--package", help="Approve every draft in this package.")
@@ -1233,6 +1671,7 @@ def status(
         Path | None,
         typer.Option("--config", "-c", exists=True, file_okay=True, dir_okay=False, readable=True),
     ] = None,
+    processes_file: ProcessesFileOption = None,
     include_package: IncludePackageOption = None,
     exclude_package: ExcludePackageOption = None,
     all_packages: AllPackagesOption = False,
@@ -1243,11 +1682,11 @@ def status(
     """Report which services have no, draft, edited, approved or outdated descriptions."""
     _check_outside_packages_or_exit(packages_path, (docs_dir, "descriptions folder"))
     app_config = _with_package_selection(
-        load_config(config), include_package, exclude_package, all_packages
+        _load_config_or_exit(config), include_package, exclude_package, all_packages
     )
     external_catalog = _load_external_systems_or_exit(external_systems_file)
     _use_platform_services_or_exit(platform_services_file)
-    analysis = _analyze(packages_path, app_config, no_cache=no_analysis_cache)
+    analysis = _analyze(packages_path, app_config, processes_file, no_cache=no_analysis_cache)
     facts = compute_service_facts(analysis, external_catalog)
     # Only services with a description file need their facts hashed; the rest are "missing".
     described = {
@@ -1266,17 +1705,30 @@ def status(
     )
     states = collect_states(analysis, docs_dir, hashes)
     overviews = overview_states(analysis, docs_dir, facts)
+    entries = entry_states(analysis, docs_dir, facts, external_catalog, app_config.entryPoints)
+    _echo_entry_patterns(analysis, app_config)
+    written = [doc for _path, doc in iter_docs(docs_dir)]
+    refused = {
+        doc.service: Rejection(reason, doc.model, "", "")
+        for doc in written
+        if (reason := failure_in_text(doc))
+    }
+    refused |= RejectionLog(docs_dir).read()
+    known = {**{name: state for name, (_, state) in states.items()}, **overviews, **entries}
+    refused = {name: item for name, item in refused.items() if name in known}
     orphans = sorted(
         (
             doc.service
-            for _path, doc in iter_docs(docs_dir)
-            if doc.service not in states and doc.service not in overviews
+            for doc in written
+            if doc.service not in states
+            and doc.service not in overviews
+            and doc.service not in entries
         ),
         key=str.casefold,
     )
     docs_dir.mkdir(parents=True, exist_ok=True)
     (docs_dir / "STATUS.md").write_text(
-        render_status(states, orphans, overviews), encoding="utf-8"
+        render_status(states, orphans, overviews, entries, refused), encoding="utf-8"
     )
     totals: dict[DocState, int] = {}
     for _package, state in states.values():
@@ -1284,12 +1736,15 @@ def status(
     typer.echo(f"Services: {len(states)}")
     for state in STATE_ORDER:
         typer.echo(f"- {state.value}: {totals.get(state, 0)}")
-    overview_totals: dict[DocState, int] = {}
-    for state in overviews.values():
-        overview_totals[state] = overview_totals.get(state, 0) + 1
-    typer.echo(f"Overviews (packages and server): {len(overviews)}")
-    for state in STATE_ORDER:
-        typer.echo(f"- {state.value}: {overview_totals.get(state, 0)}")
+    for title, found in (("Overviews (packages and server)", overviews), ("Entry points", entries)):
+        typer.echo(f"{title}: {len(found)}")
+        for state in STATE_ORDER:
+            typer.echo(f"- {state.value}: {sum(1 for item in found.values() if item is state)}")
+    if refused:
+        typer.echo(
+            f"Answers that did not pass the checks: {len(refused)} (try a stronger --model with "
+            "--rejected)"
+        )
     if orphans:
         typer.echo(f"- description files without a service or package: {len(orphans)}")
     typer.echo(f"Wrote {docs_dir / 'STATUS.md'}.")
@@ -1429,7 +1884,7 @@ def explorer_build(
         raise typer.Exit(code=2)
     _check_explorer_output_or_exit(output, packages_path)
     app_config = _with_package_selection(
-        load_config(config), include_package, exclude_package, all_packages
+        _load_config_or_exit(config), include_package, exclude_package, all_packages
     )
     external_catalog = _load_external_systems_or_exit(external_systems_file)
     _use_platform_services_or_exit(platform_services_file)
@@ -1441,6 +1896,7 @@ def explorer_build(
         condition_values=values,
         sql=sql_shown,
     )
+    _echo_entry_patterns(analysis, app_config)
     _write_explorer_or_exit(
         output, packages_path, analysis, app_config, external_catalog, docs_dir, options
     )
@@ -1496,9 +1952,10 @@ def explorer_demo(
         docs_dir = Path(temporary) / "service-docs"
         described = write_demo_descriptions(docs_dir, analysis, root, app_config)
         overviews = write_demo_overviews(docs_dir, analysis)
+        entries = write_demo_entries(docs_dir, analysis)
         typer.echo(
-            f"Wrote {described} synthetic description files (every review state) and "
-            f"{overviews} overviews."
+            f"Wrote {described} synthetic description files (every review state), "
+            f"{overviews} overviews and {entries} entry-point descriptions."
         )
         options = ExplorerOptions(dataset_kind="synthetic", descriptions=shown)
         _write_explorer_or_exit(
@@ -1626,6 +2083,8 @@ def _write_full_outputs(
     verbose: bool,
     docs_dir: Path | None = None,
     external_systems: ExternalSystemCatalog = EMPTY_CATALOG,
+    packages_root: Path,
+    config: AppConfig,
 ) -> tuple[str, list[GraphRenderResult]]:
     """Write the complete (unscoped) documentation set; return the report and failures."""
     output.mkdir(parents=True, exist_ok=True)
@@ -1639,6 +2098,17 @@ def _write_full_outputs(
     documents = [document for package in analysis.packages for document in package.document_types]
     service_docs = load_service_docs(docs_dir, services) if docs_dir is not None else {}
     service_facts = compute_service_facts(analysis, external_systems)
+    if docs_dir is not None:
+        hashes = current_facts_hashes(
+            analysis,
+            packages_root,
+            config,
+            external_systems,
+            facts=service_facts,
+            only=set(service_docs),
+            bases={name: doc.facts_basis for name, doc in service_docs.items()},
+        )
+        compare_with_facts(service_docs, hashes)
     page_filenames = service_markdown_filenames(services)
     catalogue_path: str | None = None
     if docs_dir is not None:
@@ -1700,6 +2170,20 @@ def _write_full_outputs(
     package_overviews = (
         package_overview_docs(docs_dir, package_summaries) if docs_dir is not None else {}
     )
+    compare_with_facts(
+        package_overviews,
+        {name: package_facts_hash(package_summaries[name]) for name in package_overviews},
+    )
+    entry_reader = EntryPointReader(
+        analysis, service_facts, external_systems, config.entryPoints
+    )
+    entry_paths = write_entry_point_markdown(
+        output,
+        entry_reader,
+        load_entry_docs(docs_dir, entry_reader.sources) if docs_dir is not None else {},
+        docs_enabled=docs_dir is not None,
+        service_filenames=page_filenames,
+    )
     package_paths = write_package_markdown(
         output,
         package_summaries,
@@ -1707,8 +2191,11 @@ def _write_full_outputs(
         docs_enabled=docs_dir is not None,
         purposes=service_purposes(analysis, service_docs),
         service_filenames=page_filenames,
+        entry_links=package_entry_links(entry_reader.sources),
     )
     server_doc = read_doc(overview_doc_path(docs_dir, None)) if docs_dir is not None else None
+    if server_doc is not None:
+        server_doc.current_facts_hash = server_facts_hash(package_summaries)
     index_path = write_documentation_index(
         output,
         analysis,
@@ -1718,6 +2205,7 @@ def _write_full_outputs(
             package_summaries, package_overviews, docs_enabled=docs_dir is not None
         ),
         server_section=render_server_overview_section(server_doc) if server_doc else None,
+        entries_section=render_entry_index_section(entry_reader.sources),
     )
     process_paths = write_process_markdown(output, analysis, graph_assets)
     flow_count = sum(1 for service in services if service.service_type.value == "FLOW")
@@ -1765,6 +2253,7 @@ def _write_full_outputs(
         f"{index_path.name}, "
         f"{len(service_paths)} service markdown file(s), "
         f"{len(package_paths)} package markdown file(s), "
+        f"{len(entry_paths)} entry point markdown file(s), "
         f"{len(document_paths)} document markdown file(s), "
         f"{len(process_paths)} process markdown file(s), "
         f"{entrypoint_path.name}, "

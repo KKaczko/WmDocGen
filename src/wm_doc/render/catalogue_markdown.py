@@ -14,7 +14,9 @@ STATE_LABELS = {
     DocState.APPROVED: "approved",
     DocState.STALE: "approved, facts changed",
     DocState.EDITED: "edited draft",
+    DocState.EDITED_STALE: "edited draft, facts changed",
     DocState.DRAFT: "draft (not reviewed)",
+    DocState.DRAFT_STALE: "draft (not reviewed), facts changed",
     DocState.MISSING: "no description yet",
 }
 
@@ -42,9 +44,10 @@ def render_service_catalogue(
         "| Status | Services |",
         "| --- | ---: |",
     ]
-    for state in (DocState.APPROVED, DocState.STALE, DocState.EDITED, DocState.DRAFT,
-                  DocState.MISSING):
-        lines.append(f"| {STATE_LABELS[state]} | {counts.get(state, 0)} |")
+    rare = (DocState.EDITED_STALE, DocState.DRAFT_STALE)
+    for state, label in STATE_LABELS.items():
+        if counts.get(state) or state not in rare:
+            lines.append(f"| {label} | {counts.get(state, 0)} |")
     by_package: dict[str, list[FlowService]] = defaultdict(list)
     for service in services:
         by_package[service.identity.package].append(service)

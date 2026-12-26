@@ -35,6 +35,8 @@ $(eval $(call setting,EXTERNAL_SYSTEMS,path))
 $(eval $(call setting,PLATFORM_SERVICES,path))
 $(eval $(call setting,PROCESSES,path))
 $(eval $(call setting,MODEL,text))
+$(eval $(call setting,STRONG_MODEL,text))
+$(eval $(call setting,KEEP_UNVERIFIED,text))
 $(eval $(call setting,OLLAMA_URL,text,http://localhost:11434))
 $(eval $(call setting,PROVIDER,text))
 $(eval $(call setting,ALLOW_REMOTE,text))
@@ -42,6 +44,7 @@ $(eval $(call setting,DETAIL,text))
 $(eval $(call setting,NUM_CTX,text))
 $(eval $(call setting,PARALLEL,text))
 $(eval $(call setting,INSTRUCTIONS,path))
+$(eval $(call setting,GLOSSARY,path))
 $(eval $(call setting,API_KEY_ENV,text))
 $(eval $(call setting,GRAPHS,text))
 $(eval $(call setting,PORT,text,8765))
@@ -74,7 +77,8 @@ server_options = $(call option,--api-key-env,API_KEY_ENV) \
   $(call flag,--allow-remote-provider,ALLOW_REMOTE)
 model_options = --model "$(MODEL)" --ollama-url "$(OLLAMA_URL)" $(server_options) \
   $(call option,--provider,PROVIDER) $(call option,--num-ctx,NUM_CTX) \
-  $(call option,--parallel,PARALLEL) $(call option,--instructions,INSTRUCTIONS)
+  $(call option,--parallel,PARALLEL) $(call option,--instructions,INSTRUCTIONS) \
+  $(call option,--glossary,GLOSSARY) $(call flag,--keep-unverified,KEEP_UNVERIFIED)
 # Show descriptions only once there are some.
 docs_option = $(if $(wildcard $(subst $(space),\ ,$(DOCS_DIR))/.),--docs-dir "$(DOCS_DIR)")
 
@@ -85,6 +89,12 @@ selection = $(or $(call flag,--all,ALL),$(call services,$(SERVICE)),$(strip \
   Say what to describe: PACKAGE=OrdersCore, SERVICE=orders.api:createOrder, NAMESPACE=orders.api or ALL=1))
 overview_selection = $(or $(call flag,--all --server,ALL),$(strip \
   $(call option,--package,PACKAGE)),$(error Say which overview to write: PACKAGE=OrdersCore or ALL=1))
+entry_selection = $(or $(call flag,--all,ALL),$(strip \
+  $(foreach name,$(ENTRY),--entry "$(name)")),$(strip $(call option,--package,PACKAGE)),$(error \
+  Say which entry points to describe: PACKAGE=OrdersCore, ENTRY=orders.triggers:onOrder or ALL=1))
+# The `docs` commands take whole packages: ALL=1, else PACKAGE.
+docs_selection = $(or $(call flag,--all,ALL),$(strip $(call option,--package,PACKAGE)),$(error \
+  Say what to describe: PACKAGE=OrdersCore or ALL=1))
 approve_selection = $(or $(call services,$(APPROVE_SERVICE)),$(if \
   $(APPROVE_PACKAGE),--package "$(APPROVE_PACKAGE)"),$(error Name what you reviewed with the \
   command: make approve SERVICE=orders.api:createOrder or PACKAGE=OrdersCore))
@@ -112,10 +122,19 @@ help:
 	$(info $(i)probe            check the model server)
 	$(info $(i)describe         draft service descriptions                     -> $(DOCS_DIR))
 	$(info $(ii)PACKAGE=, SERVICE=, NAMESPACE= or ALL=1)
+	$(info $(i)entrypoints      draft what happens per trigger and endpoint: PACKAGE=, ENTRY= or ALL=1)
 	$(info $(i)overview         draft package overviews: PACKAGE=, or ALL=1 with the server overview)
-	$(info $(i)status           which descriptions are missing, draft, approved or outdated)
+	$(info $(i)status           which descriptions are missing, draft, approved, outdated or rejected)
 	$(info $(i)approve          mark reviewed descriptions: SERVICE= or PACKAGE=, typed with the command)
 	$(info $(i)comments         Designer comment texts per package             -> $(OUT)/designer-comments)
+	$(info )
+	$(info Descriptions of a whole package or server: describe, entrypoints and overview in one)
+	$(info $(ii)PACKAGE= or ALL=1; an interrupted command continues when started again)
+	$(info $(i)docs             only what is missing or changed)
+	$(info $(i)docs-preview     how much `docs` would write and why, without the model)
+	$(info $(i)docs-rejected    only what the model failed at, with STRONG_MODEL)
+	$(info $(i)docs-update      also drafts of another model, detail level or older prompts)
+	$(info $(i)docs-regenerate  a clean generation: every unedited draft, with new answers)
 	$(info )
 	$(info Explorer)
 	$(info $(i)explorer         build it from your packages, then serve it     -> http://127.0.0.1:$(PORT)/)
@@ -144,13 +163,13 @@ env:
 
 settings:
 	$(foreach name,PACKAGES PACKAGE INCLUDE EXCLUDE DOCS_DIR OUT CONFIG EXTERNAL_SYSTEMS \
-	  PLATFORM_SERVICES PROCESSES MODEL OLLAMA_URL PROVIDER ALLOW_REMOTE DETAIL NUM_CTX PARALLEL \
-	  INSTRUCTIONS API_KEY_ENV GRAPHS PORT DESCRIPTIONS,$(info $(name)=$($(name))))
+	  PLATFORM_SERVICES PROCESSES MODEL STRONG_MODEL OLLAMA_URL PROVIDER ALLOW_REMOTE DETAIL NUM_CTX \
+	  PARALLEL KEEP_UNVERIFIED INSTRUCTIONS GLOSSARY API_KEY_ENV GRAPHS PORT DESCRIPTIONS,$(info $(name)=$($(name))))
 	@:
 
 # --- document a server ----------------------------------------------------------------------------
 
-.PHONY: stats site focus probe describe overview status approve comments
+.PHONY: stats site focus probe describe entrypoints overview status approve comments
 stats:
 	$(call need,PACKAGES,D:/IntegrationServer/instances/default/packages)
 	$(strip $(WM_DOC) stats "$(PACKAGES)" --output "$(OUT)/stats.md" $(scan_options) $(ARGS))
@@ -171,14 +190,34 @@ describe:
 	$(call need,MODEL,qwen3.8:27b)
 	$(strip $(WM_DOC) describe "$(PACKAGES)" $(selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(call option,--detail,DETAIL) $(all_options) $(ARGS))
 
+entrypoints:
+	$(call need,PACKAGES,D:/IntegrationServer/instances/default/packages)
+	$(call need,MODEL,qwen3.8:27b)
+	$(strip $(WM_DOC) entrypoints "$(PACKAGES)" $(entry_selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(all_options) $(ARGS))
+
 overview:
 	$(call need,PACKAGES,D:/IntegrationServer/instances/default/packages)
 	$(call need,MODEL,qwen3.8:27b)
 	$(strip $(WM_DOC) overview "$(PACKAGES)" $(overview_selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(all_options) $(ARGS))
 
+# The three steps build on each other: entry points and overviews quote the service texts.
+.PHONY: docs docs-preview docs-update docs-regenerate docs-rejected
+docs-preview: docs_run = --dry-run
+docs-update: docs_run = --update-drafts
+docs-regenerate: docs_run = --regenerate
+docs-rejected: docs_run = --rejected
+docs-rejected: override MODEL := $(or $(STRONG_MODEL),$(MODEL))
+
+docs docs-preview docs-update docs-regenerate docs-rejected:
+	$(call need,PACKAGES,D:/IntegrationServer/instances/default/packages)
+	$(call need,MODEL,qwen3.8:27b)
+	$(strip $(WM_DOC) describe "$(PACKAGES)" $(docs_selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(call option,--detail,DETAIL) $(all_options) $(docs_run) $(ARGS))
+	$(strip $(WM_DOC) entrypoints "$(PACKAGES)" $(docs_selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(all_options) $(docs_run) $(ARGS))
+	$(strip $(WM_DOC) overview "$(PACKAGES)" $(docs_selection) $(call flag,--server,ALL) --docs-dir "$(DOCS_DIR)" $(model_options) $(all_options) $(docs_run) $(ARGS))
+
 status:
 	$(call need,PACKAGES,D:/IntegrationServer/instances/default/packages)
-	$(strip $(WM_DOC) status "$(PACKAGES)" --docs-dir "$(DOCS_DIR)" $(fact_options) $(ARGS))
+	$(strip $(WM_DOC) status "$(PACKAGES)" --docs-dir "$(DOCS_DIR)" $(all_options) $(ARGS))
 
 approve:
 	$(strip $(WM_DOC) approve --docs-dir "$(DOCS_DIR)" $(approve_selection) $(ARGS))

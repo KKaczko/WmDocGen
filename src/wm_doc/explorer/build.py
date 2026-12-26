@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -24,7 +24,16 @@ from wm_doc.call_targets import (
     classify_target,
     placeholder_target,
 )
-from wm_doc.effects import DataEffect, ServiceFacts, call_inputs
+from wm_doc.config import EntryPointConfig
+from wm_doc.effects import (
+    LITERAL_PLACEHOLDER,
+    DataEffect,
+    ServiceFacts,
+    call_inputs,
+    without_literals,
+)
+from wm_doc.effects import EntryPoint as ServiceEntryPoint
+from wm_doc.entrypoints import EntryPointReader, EntryPointSource
 from wm_doc.explorer.contract import (
     AdapterInfo,
     AnalysisInfo,
@@ -35,6 +44,7 @@ from wm_doc.explorer.contract import (
     Dataset,
     DatasetKind,
     Description,
+    DescriptionPart,
     DescriptionSection,
     DescriptionsShown,
     DescriptionState,
@@ -42,7 +52,10 @@ from wm_doc.explorer.contract import (
     DocumentRef,
     DocumentUse,
     Effect,
+    EntryDetail,
+    EntryLine,
     EntryPoint,
+    EntrySection,
     Finding,
     Generator,
     GraphData,
@@ -64,6 +77,7 @@ from wm_doc.explorer.contract import (
     PackageService,
     PathStep,
     Relation,
+    SearchEntry,
     SearchIndex,
     SearchPackage,
     SearchService,
@@ -86,15 +100,17 @@ from wm_doc.explorer.contract import (
     TextSegment,
     dump_json,
 )
-from wm_doc.explorer.flow import flow_view
-from wm_doc.explorer.ids import IdRegistry, package_id, service_id
+from wm_doc.explorer.flow import flow_view, without_condition_values
+from wm_doc.explorer.ids import IdRegistry, entry_id, package_id, service_id
 from wm_doc.explorer.text import (
+    ENTRY_SECTION_KEYS,
     OVERVIEW_SECTION_KEYS,
     SECTION_KEYS,
     TextGuard,
     narrative_blocks,
 )
 from wm_doc.external_systems import EMPTY_CATALOG, ExternalSystemCatalog, system_label
+from wm_doc.flow_logic import FlowLogic, compute_flow_logic
 from wm_doc.flow_writes import compute_pipeline_writes
 from wm_doc.ir import (
     AdapterDetails,
@@ -127,7 +143,14 @@ from wm_doc.jdbc_facts import (
     use_findings,
 )
 from wm_doc.overviews import PackageSummary, summarize_packages
-from wm_doc.service_docs import DETAIL_KEY, SERVER_OVERVIEW, DocState, ServiceDoc
+from wm_doc.service_docs import (
+    DETAIL_KEY,
+    ENTRY_PREFIX,
+    SERVER_OVERVIEW,
+    DocState,
+    ServiceDoc,
+    without_flow_ids,
+)
 
 MAX_LIST_ITEMS = 500
 MAX_FINDINGS = 100
@@ -137,10 +160,6 @@ MAX_SIGNATURE_DEPTH = 6
 MAX_UNVERIFIED_NAMES = 50
 MAX_PACKAGE_SERVICES = 5_000
 MAX_EFFECT_SERVICES = 20
-# In an effect known from a literal, a code span not preceded by "from " is the literal value
-# itself (see effects._input_values); mapped pipeline paths read "from `path`".
-_LITERAL_SPAN_RE = re.compile(r"(?<!from )`[^`]*`")
-LITERAL_PLACEHOLDER = "(literal, not exported)"
 _ROLE: dict[ServiceDocumentUsageRole, Literal["input", "output", "input-output"]] = {
     ServiceDocumentUsageRole.INPUT: "input",
     ServiceDocumentUsageRole.OUTPUT: "output",
@@ -161,9 +180,12 @@ _STATE: dict[DocState, DescriptionState] = {
     DocState.APPROVED: "approved",
     DocState.STALE: "stale",
     DocState.DRAFT: "draft",
+    DocState.DRAFT_STALE: "draft",
     DocState.EDITED: "edited",
+    DocState.EDITED_STALE: "edited",
     DocState.MISSING: "none",
 }
+_FACTS_CHANGED = (DocState.STALE, DocState.DRAFT_STALE, DocState.EDITED_STALE)
 _SHOWN: dict[DescriptionsShown, frozenset[DescriptionState]] = {
     "approved": frozenset({"approved", "stale"}),
     "all": frozenset({"approved", "stale", "draft", "edited"}),
@@ -193,7 +215,12 @@ class ExplorerInputs:
     overview_docs: Mapping[str, ServiceDoc] = field(default_factory=dict)
     overview_states: Mapping[str, DocState] = field(default_factory=dict)
     server_doc: ServiceDoc | None = None
+    # Entry-point full name -> its description file and state (see entrypoint_docs).
+    entry_docs: Mapping[str, ServiceDoc] = field(default_factory=dict)
+    entry_states: Mapping[str, DocState] = field(default_factory=dict)
     external_systems: ExternalSystemCatalog = EMPTY_CATALOG
+    # The owner's patterns for services that start processing (`entryPoints`).
+    entry_patterns: EntryPointConfig = field(default_factory=EntryPointConfig)
 
 
 @dataclass(frozen=True)
@@ -207,6 +234,7 @@ class ExplorerBundle:
     # flows/<id>.json, already serialized: thousands of FlowView trees would not fit the
     # memory budget of a production-size export.
     flows: dict[str, bytes] = field(default_factory=dict)
+    entries: dict[str, bytes] = field(default_factory=dict)  # entries/<id>.json, serialized
 
 
 def service_kind(service: FlowService) -> ServiceKind:
@@ -274,6 +302,18 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
         state = _STATE[inputs.service_states.get(name, DocState.MISSING)]
         return state if state in shown else "none"
 
+    reader = EntryPointReader(
+        analysis,
+        inputs.facts,
+        inputs.external_systems,
+        inputs.entry_patterns,
+        logic=_shown_logic(options.condition_values),
+        show_values=False,
+    )
+    entry_ids = {
+        name: registry.claim(entry_id(source.package, name), f"entry {source.package}:{name}")
+        for name, source in reader.sources.items()
+    }
     details: dict[str, ServiceDetail] = {}
     flows: dict[str, bytes] = {}
     signatures = {item.identity.full_name: item.signature for item in services}
@@ -376,6 +416,7 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
                     kind=guard.name(entry.kind),
                     name=guard.segments(entry.name, refs, prose=False, limit=600),
                     path=_path(entry.path, refs, guard),
+                    entry=_entry_named(entry, reader.sources),
                 )
                 for entry in entry_points[:MAX_LIST_ITEMS]
             ],
@@ -392,7 +433,7 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
                 [by_name[name] for name in (facts.callers if facts else ()) if name in by_name],
             ),
             description=(
-                _description(doc, state, refs, guard)
+                _description(doc, state, inputs.service_states.get(name), refs, guard)
                 if doc is not None and state != "none"
                 else None
             ),
@@ -406,9 +447,8 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
     for item in search_services:
         services_by_package[item.package].append(item)
     for package in sorted(analysis.packages, key=lambda item: (item.name.casefold(), item.name)):
-        overview_state = _STATE[
-            inputs.overview_states.get(f"package:{package.name}", DocState.MISSING)
-        ]
+        file_state = inputs.overview_states.get(f"package:{package.name}", DocState.MISSING)
+        overview_state = _STATE[file_state]
         overview_state = overview_state if overview_state in shown else "none"
         overview = inputs.overview_docs.get(package.name)
         package_details[package_ids[package.name]] = _package_detail(
@@ -420,7 +460,9 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
             inputs.facts,
             refs,
             guard,
-            _description(overview, overview_state, refs, guard, OVERVIEW_SECTION_KEYS)
+            _description(
+                overview, overview_state, file_state, refs, guard, OVERVIEW_SECTION_KEYS
+            )
             if overview is not None and overview_state != "none"
             else None,
         )
@@ -438,11 +480,69 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
             )
         )
 
-    server_state = _STATE[inputs.overview_states.get(SERVER_OVERVIEW, DocState.MISSING)]
+    search_entries: list[SearchEntry] = []
+    entries: dict[str, bytes] = {}
+    for name, source in reader.sources.items():
+        entry_state = inputs.entry_states.get(f"{ENTRY_PREFIX}{name}", DocState.MISSING)
+        state = _STATE[entry_state]
+        state = state if state in shown else "none"
+        doc = inputs.entry_docs.get(name)
+        described = doc if state != "none" else None
+        search_entries.append(
+            SearchEntry(
+                id=entry_ids[name],
+                name=guard.name(name),
+                package=guard.name(source.package),
+                kind=guard.name(source.kind),
+                label=guard.name(source.label.replace("`", "")),
+                description=state,
+                purpose=(
+                    guard.free_text((described.purpose_line() or "").replace("`", ""), 400)
+                    if described is not None
+                    else None
+                ),
+            )
+        )
+        entries[entry_ids[name]] = dump_json(
+            EntryDetail(
+                id=entry_ids[name],
+                name=guard.name(name),
+                kind=guard.name(source.kind),
+                label=guard.segments(source.label, refs, prose=False, limit=600),
+                package=PackageRef(id=package_ids[source.package], name=guard.name(source.package)),
+                description=(
+                    _description(
+                        described, state, entry_state, refs, guard, ENTRY_SECTION_KEYS
+                    )
+                    if described is not None and state != "none"
+                    else None
+                ),
+                sections=[
+                    EntrySection(
+                        key=section.key,
+                        heading=section.title,
+                        lines=[
+                            EntryLine(
+                                depth=line.depth,
+                                # Conditions are designer text: disclosure-scanned like prose.
+                                text=guard.segments(line.text, refs, prose=True, limit=1_000),
+                            )
+                            for line in section.lines
+                        ],
+                    )
+                    for section in reader.read(source).sections
+                ],
+            )
+        )
+
+    file_state = inputs.overview_states.get(SERVER_OVERVIEW, DocState.MISSING)
+    server_state = _STATE[file_state]
     server_state = server_state if server_state in shown else "none"
     server = ServerOverview(
         description=(
-            _description(inputs.server_doc, server_state, refs, guard, OVERVIEW_SECTION_KEYS)
+            _description(
+                inputs.server_doc, server_state, file_state, refs, guard, OVERVIEW_SECTION_KEYS
+            )
             if inputs.server_doc is not None and server_state != "none"
             else None
         ),
@@ -491,13 +591,38 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
             services=search_services,
             packages=search_packages,
             tables=_search_tables(ordered, guard),
+            entries=search_entries,
         ),
         services=details,
         graph=graph.data(),
         packages=package_details,
         overview=server,
         flows=flows,
+        entries=entries,
     )
+
+
+def _shown_logic(
+    condition_values: ConditionValues,
+) -> Callable[[FlowService], FlowLogic | None]:
+    """The control model entry points are read from, without case labels when they are excluded."""
+
+    def logic_of(service: FlowService) -> FlowLogic | None:
+        logic = compute_flow_logic(service)
+        if logic is None or condition_values == "included":
+            return logic
+        return without_condition_values(logic, service)
+
+    return logic_of
+
+
+def _entry_named(
+    entry: ServiceEntryPoint, sources: Mapping[str, EntryPointSource]
+) -> str | None:
+    """The entry point with a page of its own that this row of a service page is about."""
+    named = [match.group(1) for match in re.finditer(r"`([^`]+)`", entry.name)]
+    candidates = [*named[:1], *entry.path[:1]]
+    return next((name for name in candidates if name in sources), None)
 
 
 class _GraphTable:
@@ -541,10 +666,7 @@ def _path(names: Iterable[str], refs: Mapping[str, str], guard: TextGuard) -> li
 
 
 def _effect(effect: DataEffect, refs: Mapping[str, str], guard: TextGuard) -> Effect:
-    target, where = effect.object, effect.where
-    if "literal" in effect.known_from:
-        target = _LITERAL_SPAN_RE.sub(LITERAL_PLACEHOLDER, target)
-        where = _LITERAL_SPAN_RE.sub(LITERAL_PLACEHOLDER, where)
+    target, where = without_literals(effect)
     return Effect(
         action=guard.name(effect.action.replace("`", "")),
         object=guard.segments(target, refs, prose=False, limit=600),
@@ -861,23 +983,38 @@ def _plain(segments: Iterable[Segment]) -> str:
 def _description(
     doc: ServiceDoc,
     state: ShownState,
+    file_state: DocState | None,
     refs: Mapping[str, str],
     guard: TextGuard,
     keys: Mapping[str, SectionKey] = SECTION_KEYS,
 ) -> Description:
     detail = doc.extra_front_matter.get(DETAIL_KEY)
+
+    def texts(items: Iterable[str]) -> list[list[Segment]]:
+        return [guard.segments(text, refs, prose=True) for text in items]
+
     return Description(
         state=state,
         model=guard.name(doc.model)[:120],
         detail=guard.name(detail)[:40] if isinstance(detail, str) else None,
         unverified_names=[guard.name(name) for name in doc.unverified_names][:MAX_UNVERIFIED_NAMES],
+        facts_mismatch=bool(doc.unverified_flow),
+        facts_changed=file_state in _FACTS_CHANGED,
         sections=[
             DescriptionSection(
-                key=key,
-                paragraphs=[guard.segments(text, refs, prose=True) for text in paragraphs],
-                items=[guard.segments(text, refs, prose=True) for text in items],
+                key=section.key,
+                paragraphs=texts(section.body.paragraphs),
+                items=texts(section.body.items),
+                parts=[
+                    DescriptionPart(
+                        heading=guard.segments(part.heading, refs, prose=True),
+                        paragraphs=texts(part.paragraphs),
+                        items=texts(part.items),
+                    )
+                    for part in section.parts
+                ],
             )
-            for key, paragraphs, items in narrative_blocks(doc.narrative, keys)
+            for section in narrative_blocks(without_flow_ids(doc.narrative), keys)
         ],
     )
 

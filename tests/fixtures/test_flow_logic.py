@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -409,16 +410,25 @@ def test_sample_order_batch_conditions() -> None:
 
 
 def test_the_page_places_decisions_outside_the_load_bearing_block(tmp_path: Path) -> None:
-    page = render_service_markdown(process_order(tmp_path))
+    service = process_order(tmp_path)
+    page = render_service_markdown(service)
 
-    assert page.index("## Calls") < page.index("## Decisions") < page.index("## Called By")
+    assert page.index("## Calls") < page.index("## How It Runs") < page.index("## Called By")
     assert page.index("## Called By") < page.index("## Processes")
-    assert "`/request/status` is `ACTIVE`" in page
+    assert "Depending on `/request/status`:" in page and "`ACTIVE`: calls" in page
+    assert "## Decisions" not in page
+    assert not re.search(r"\b(?:D\d+(?:\.c\d+)?|C\d+|S\d+)\b", page)  # ids of the analysis
     assert render_service_markdown(process_order(tmp_path / "again")) == page
+
+    verbose = render_service_markdown(service, verbose=True)
+    places = [verbose.index(f"## {name}") for name in ("How It Runs", "Decisions", "Called By")]
+    assert places == sorted(places)
+    assert "`/request/status` is `ACTIVE`" in verbose
 
 
 def test_services_without_conditional_steps_get_no_section(tmp_path: Path) -> None:
     service = _service(tmp_path, map_(set_("/a", "b")), invoke("x.api:plain"))
 
     assert render_decisions_section(_logic(service)) == ""
-    assert "## Decisions" not in render_service_markdown(service)
+    page = render_service_markdown(service, verbose=True)
+    assert "## Decisions" not in page and "## How It Runs" not in page

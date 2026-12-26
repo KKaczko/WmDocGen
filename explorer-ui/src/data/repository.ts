@@ -1,4 +1,5 @@
 import type {
+  EntryDetail,
   FlowView,
   GraphData,
   Manifest,
@@ -22,6 +23,8 @@ export interface ExplorerRepository {
   /** Every call, for the graph view; loaded on first use. */
   graph(): Promise<GraphData>;
   package(id: string): Promise<PackageDetail>;
+  /** What happens when work arrives at one trigger or exposed service. */
+  entry(id: string): Promise<EntryDetail>;
   /** The server overview description and the packages left out of the analysis. */
   overview(): Promise<ServerOverview>;
 }
@@ -77,6 +80,13 @@ export class StaticJsonRepository implements ExplorerRepository {
       return Promise.reject(new NotFoundError("Not a package ID."));
     }
     return this.#get<PackageDetail>(`packages/${id}.json`);
+  }
+
+  entry(id: string): Promise<EntryDetail> {
+    if (!ID_PATTERN.test(id)) {
+      return Promise.reject(new NotFoundError("Not an entry point ID."));
+    }
+    return this.#get<EntryDetail>(`entries/${id}.json`);
   }
 
   service(id: string): Promise<ServiceDetail> {

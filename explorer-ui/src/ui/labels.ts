@@ -69,6 +69,10 @@ export function packagePath(name: string): string {
   return `/p/${encodeURIComponent(name)}`;
 }
 
+export function entryPath(name: string): string {
+  return `/e/${encodeURIComponent(name)}`;
+}
+
 export function tablePath(name: string): string {
   return `/t/${encodeURIComponent(name)}`;
 }

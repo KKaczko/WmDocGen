@@ -65,9 +65,25 @@ export interface Generator {
  */
 export interface SearchIndex {
   contract: "wm-doc-explorer.v1";
+  entries: SearchEntry[];
   packages: SearchPackage[];
   services: SearchService[];
   tables: SearchTable[];
+}
+/**
+ * A trigger or exposed service, with what it listens to or how it is exposed.
+ *
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "SearchEntry".
+ */
+export interface SearchEntry {
+  description: "approved" | "stale" | "draft" | "edited" | "none";
+  id: string;
+  kind: string;
+  label: string;
+  name: string;
+  package: string;
+  purpose: string | null;
 }
 /**
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
@@ -329,6 +345,8 @@ export interface Call {
  */
 export interface Description {
   detail: string | null;
+  factsChanged: boolean;
+  factsMismatch: boolean;
   model: string;
   sections: DescriptionSection[];
   state: "approved" | "stale" | "draft" | "edited";
@@ -350,7 +368,23 @@ export interface DescriptionSection {
     | "capabilities"
     | "areas"
     | "entryPoints"
-    | "systemsAndData";
+    | "systemsAndData"
+    | "comesIn"
+    | "whatHappens"
+    | "decisions"
+    | "failures";
+  paragraphs: (TextSegment | CodeSegment)[][];
+  parts: DescriptionPart[];
+}
+/**
+ * One part of the detailed flow of a large service.
+ *
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "DescriptionPart".
+ */
+export interface DescriptionPart {
+  heading: (TextSegment | CodeSegment)[];
+  items: (TextSegment | CodeSegment)[][];
   paragraphs: (TextSegment | CodeSegment)[][];
 }
 /**
@@ -388,6 +422,7 @@ export interface PathStep {
  * via the `definition` "EntryPoint".
  */
 export interface EntryPoint {
+  entry: string | null;
   kind: string;
   name: (TextSegment | CodeSegment)[];
   path: PathStep[];
@@ -441,101 +476,50 @@ export interface DocumentRef {
   resolved: boolean;
 }
 /**
- * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
- * via the `definition` "FlowCall".
- */
-export interface FlowCall {
-  assumptions: string | null;
-  certainty: "observed" | "derived" | "possible" | "unknown";
-  how: "step" | "transformer";
-  id: string;
-  reach: "normal" | "conditional" | "failure-path" | "unreachable";
-  runsWhen: (TextSegment | CodeSegment)[];
-  target: string;
-  targetId: string | null;
-}
-/**
- * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
- * via the `definition` "FlowCase".
- */
-export interface FlowCase {
-  calls: (TextSegment | CodeSegment)[];
-  condition: (TextSegment | CodeSegment)[];
-  ends: (TextSegment | CodeSegment)[];
-  id: string;
-  never: boolean;
-  notes: (TextSegment | CodeSegment)[];
-}
-/**
- * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
- * via the `definition` "FlowDecision".
- */
-export interface FlowDecision {
-  cases: FlowCase[];
-  casesHidden: number;
-  evaluatedWhen: (TextSegment | CodeSegment)[] | null;
-  fields: FlowField[];
-  fieldsHidden: number;
-  heading: (TextSegment | CodeSegment)[];
-  id: string;
-  inLoop: boolean;
-  noMatch: (TextSegment | CodeSegment)[] | null;
-  notes: (TextSegment | CodeSegment)[][];
-  unfollowed: (TextSegment | CodeSegment)[][];
-}
-/**
- * Where one field a decision tests may come from.
+ * What happens when work arrives at one trigger or exposed service.
  *
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
- * via the `definition` "FlowField".
+ * via the `definition` "EntryDetail".
  */
-export interface FlowField {
-  notes: (TextSegment | CodeSegment)[][];
-  origins: FlowOrigin[];
-  originsHidden: number;
-  path: string;
-  summary: (TextSegment | CodeSegment)[];
+export interface EntryDetail {
+  contract: "wm-doc-explorer.v1";
+  description: Description | null;
+  id: string;
+  kind: string;
+  label: (TextSegment | CodeSegment)[];
+  name: string;
+  package: PackageRef;
+  sections: EntrySection[];
 }
 /**
- * One way a decision field may have got its value, as a chip: what, how sure, why.
- *
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
- * via the `definition` "FlowOrigin".
+ * via the `definition` "EntrySection".
  */
-export interface FlowOrigin {
-  assumptions: string | null;
-  basis:
-    "flow-xml" | "is-rule" | "callee-signature" | "service-signature" | "caller-pipeline" | "limit";
-  certainty: "observed" | "derived" | "possible" | "unknown";
-  copied: string | null;
+export interface EntrySection {
+  heading: string;
+  key: string;
+  lines: EntryLine[];
+}
+/**
+ * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
+ * via the `definition` "EntryLine".
+ */
+export interface EntryLine {
   depth: number;
-  evidence: SourceRef | null;
   text: (TextSegment | CodeSegment)[];
 }
 /**
+ * A field some decision tests, and where its value may come from.
+ *
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
- * via the `definition` "FlowScenarioRow".
+ * via the `definition` "FlowSource".
  */
-export interface FlowScenarioRow {
-  assumptions: string | null;
-  calls: (TextSegment | CodeSegment)[];
-  conditions: (TextSegment | CodeSegment)[];
-  dependsOn: (TextSegment | CodeSegment)[];
-  ends: (TextSegment | CodeSegment)[];
-  feasibility: "possible" | "conditional" | "unresolved";
-  id: string;
+export interface FlowSource {
+  path: string;
+  text: (TextSegment | CodeSegment)[];
 }
 /**
- * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
- * via the `definition` "FlowScenarioTable".
- */
-export interface FlowScenarioTable {
-  decisions: string[];
-  notes: (TextSegment | CodeSegment)[][];
-  rows: FlowScenarioRow[];
-}
-/**
- * One step of the FLOW outline.
+ * One step, with the steps inside it.
  *
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema
  * via the `definition` "FlowStep".
@@ -554,9 +538,9 @@ export interface FlowStep {
     | "map"
     | "call"
     | "transformer"
-    | "exit";
+    | "exit"
+    | "none";
   never: boolean;
-  ref: string | null;
   targetId: string | null;
   text: (TextSegment | CodeSegment)[];
 }
@@ -565,21 +549,15 @@ export interface FlowStep {
  * via the `definition` "FlowView".
  */
 export interface FlowView {
-  calls: FlowCall[];
-  callsHidden: number;
   contract: "wm-doc-explorer.v1";
-  decisions: FlowDecision[];
-  decisionsHidden: number;
-  exits: (TextSegment | CodeSegment)[][];
-  exitsHidden: number;
+  intro: string;
   limits: (TextSegment | CodeSegment)[][];
-  neverRun: (TextSegment | CodeSegment)[][];
-  neverRunHidden: number;
-  outline: FlowStep[];
-  outlineHidden: number;
-  scenarioNotes: (TextSegment | CodeSegment)[][];
-  scenarios: FlowScenarioTable[];
   serviceId: string;
+  sources: FlowSource[];
+  sourcesHidden: number;
+  sourcesIntro: string;
+  steps: FlowStep[];
+  stepsHidden: number;
 }
 /**
  * This interface was referenced by `ExplorerContractFiles`'s JSON-Schema

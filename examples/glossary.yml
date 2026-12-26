@@ -1,0 +1,15 @@
+# What abbreviations and domain names mean, for `--glossary` (describe, entrypoints, overview).
+# One line per term: `TERM: meaning`. The model gets only the terms that occur in the service
+# it is asked about, so the file may be long.
+#
+# - Terms are found inside names: KRS in `getKRSData`, `krs_number` or `orders.krs:check`.
+# - Other spellings of the same thing go on the same line, separated by commas.
+# - A term in capitals does not match a lone lower-case word: `PO` is not the word "po". Add the
+#   lower-case spelling when a field is named so.
+# - Put a meaning that contains ": " or " #" in double quotes.
+# - Say what the name means, not what a service does with it.
+
+KRS: National Court Register (the Polish register of companies)
+PO, po: purchase order
+polNo, nrPol, numer polisy: insurance policy number
+SARA: "the core policy system: contracts, premiums and claims"

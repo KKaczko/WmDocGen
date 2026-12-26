@@ -3,7 +3,8 @@
 Stage 4 of the conditional-flow work. The model returns each detailed-flow item as text plus
 the ids it is about: the decision (`D1`), the case whose steps it describes (`D1.c2`) and the
 calls it describes (`C3`). The tool, not the model, writes the condition of a case in front
-of the text, so a condition is never paraphrased or invented. Before an answer is accepted
+of the text, so a condition is never paraphrased or invented. The ids are only for the model
+and these checks: no reader sees them (`item_texts`, `name_ids`). Before an answer is accepted
 the items are checked against the facts (`flow_logic`):
 
 - R1: every id exists, and a case belongs to the decision the item names.
@@ -51,7 +52,13 @@ from wm_doc.flow_logic import (
     GuardTerm,
     Reach,
 )
-from wm_doc.render.flow_markdown import case_short, code_span, condition_text, guard_text
+from wm_doc.render.flow_markdown import (
+    case_short,
+    code_span,
+    condition_text,
+    guard_text,
+    plain_condition,
+)
 
 MAX_ITEM_CALLS = 12
 MAX_SIGNIFICANT = 10  # decisions R4 asks an item for
@@ -59,6 +66,7 @@ MAX_PROMPT_DECISIONS = 30
 MAX_PROMPT_CALL_LINES = 40
 MAX_VIOLATIONS_SHOWN = 8
 MAX_ID_CHARS = 12
+MAX_JOINED_CHARS = 400  # items about one case are joined up to this length
 
 _ID_TOKEN_RE = re.compile(r"\[(?:D\d+(?:\.c\d+)?|C\d+|E\d+)\]\s*")
 _ID_SHAPE_RE = re.compile(r"D\d{1,4}(?:\.c\d{1,4})?|C\d{1,5}|E\d{1,4}")
@@ -69,6 +77,16 @@ _CASE_ID_RE = re.compile(r"D\d+\.c\d+")
 _DECISION_ID_RE = re.compile(r"D\d+")
 _EXIT_ID_RE = re.compile(r"E\d+")
 _SHOWN_ID_RE = re.compile(r"(?<![\w.])(D\d+(?:\.c\d+)?|C\d+|E\d+)(?!\w)")
+_ID = r"(?:D\d+(?:\.c\d+)?|C\d+|E\d+)"
+_ID_ASIDE_RE = re.compile(rf"\s*[(\[]\s*{_ID}(?:(?:\s*,\s*|\s+and\s+){_ID})*\s*[)\]]")
+_NAMED_ID_RE = re.compile(
+    r"(?:\b(?:the\s+)?(?:decision|branch|call|case|exit)\s+)?"
+    rf"(?P<tick>`?)(?<![\w.])(?P<id>{_ID})(?!\w)(?P=tick)",
+    re.IGNORECASE,
+)
+_ID_WITH_NAME_RE = re.compile(rf"(?<![\w.])(?P<id>{_ID}) \((?P<name>`[^`]+`)\)")
+_IN_PATH_RE = re.compile(r"(?:^|[\s`(\"'])/[^\s`]*$")
+_CONDITION_WORD_RE = re.compile(r"\b(?:when|if)\s+$", re.IGNORECASE)
 _QUOTED_RE = re.compile(r"\"([^\"\n]{1,80})\"|“([^”\n]{1,80})”")
 _CAPS_RE = re.compile(r"(?<![\w$/.:`])[A-Z][A-Z0-9_]+(?![\w$])")
 _ALWAYS_RE = re.compile(
@@ -194,19 +212,108 @@ def strip_ids(text: str) -> str:
     return " ".join(_ID_TOKEN_RE.sub("", text).split())
 
 
-def item_text(item: FlowItem, logic: FlowLogic | None) -> str:
-    """The item as stored in a description: the tool's condition, then the model's text."""
-    text = strip_ids(item.text)
+def item_texts(
+    items: Iterable[FlowItem], logic: FlowLogic | None, *, join: bool = True
+) -> tuple[str, ...]:
+    """The items as stored in a description: the tool's condition, then the model's text.
+
+    Items in a row about the same case become one, as long as it stays short, so its
+    condition is not repeated. `join=False` keeps them apart, so a message about "item 3"
+    still names the third one.
+    """
+    found: list[str] = []
+    previous = ""
+    for item in items:
+        text = strip_ids(item.text)
+        case = _case(logic, item.case) if logic is not None else None
+        if logic is None or case is None:
+            previous = ""
+            found.append(_about_decision(text, _decision(logic, item.decision)) if logic else text)
+            continue
+        if join and case.id == previous and len(found[-1]) + len(text) < MAX_JOINED_CHARS:
+            found[-1] = f"{_sentence(found[-1])} {text}"
+            continue
+        previous = case.id
+        found.append(f"When {case_conditions(logic, case)}: {text}")
+    return tuple(found)
+
+
+def _sentence(text: str) -> str:
+    return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
+def _about_decision(text: str, decision: Decision | None) -> str:
+    """The text of an item about a decision, naming the field it tests unless it does so."""
+    if decision is None or decision.switch is None:
+        return text
+    field = decision.switch.text()
+    return text if field in text else f"Depending on {code_span(field)}: {text}"
+
+
+def case_conditions(logic: FlowLogic, case: DecisionCase) -> str:
+    """Everything that must hold for a case to run: the cases around it, then its own."""
+    owner = logic.decision(case.id.split(".", 1)[0])
+    outer = [
+        " or ".join(
+            plain_condition(logic.decision(term.decision_id), logic.case(case_id))
+            for case_id in term.case_ids
+        )
+        for term in owner.guard.terms
+        if term.kind is GuardKind.IN_CASE and term.decision_id
+    ]
+    return ", and ".join(dict.fromkeys([*outer, plain_condition(owner, case)]))
+
+
+def name_ids(text: str, logic: FlowLogic | None, facts: str) -> str:
+    """`text` with the ids the model copied from the prompt replaced by what they stand for.
+
+    `facts` are the facts without ids: an id that is also a word there (a field called `E1`)
+    is left alone, and so is one the control model does not have.
+    """
     if logic is None:
         return text
-    case = _case(logic, item.case)
-    if case is not None:
-        owner = logic.decision(case.id.split(".", 1)[0])
-        return f"When {condition_text(owner, case)} ({owner.id}): {text}"
-    decision = _decision(logic, item.decision)
-    if decision is not None:
-        return f"At {_branch_name(decision)} ({decision.id}): {text}"
-    return text
+
+    def name(value: str) -> str | None:
+        if re.search(rf"(?<![\w.]){re.escape(value)}(?!\w)", facts):
+            return None
+        if (call := _call(logic, value)) is not None:
+            return code_span(call.target)
+        if (case := _case(logic, value)) is not None:
+            condition = plain_condition(logic.decision(value.split(".", 1)[0]), case)
+            return f"the case where {condition}"
+        if (decision := _decision(logic, value)) is not None:
+            field = decision.switch
+            return f"the decision on {code_span(field.text())}" if field else "the decision"
+        return "the exit" if _exit(logic, value) is not None else None
+
+    def aside(match: re.Match[str]) -> str:
+        """`(C3)` or `(D1, D1.c2)` after a name adds nothing once the ids are gone."""
+        ids = _SHOWN_ID_RE.findall(match.group(0))
+        return "" if all(name(value) for value in ids) else match.group(0)
+
+    def explained(match: re.Match[str]) -> str:
+        """`C3 (`orders.db:insertOrder`)` already says what the id stands for."""
+        return match.group("name") if name(match.group("id")) else match.group(0)
+
+    def named(match: re.Match[str]) -> str:
+        found = name(match.group("id"))
+        if found is None:
+            return match.group(0)
+        before = text_so_far[: match.start()]
+        if _IN_PATH_RE.search(before):
+            return match.group(0)  # a field such as `/C1/id`
+        if _CONDITION_WORD_RE.search(before):
+            return found.removeprefix("the case where ")
+        starts = not before.strip() or before.rstrip().endswith((".", "!", "?"))
+        return found[:1].upper() + found[1:] if starts else found
+
+    text_so_far = _ID_ASIDE_RE.sub(aside, _ID_WITH_NAME_RE.sub(explained, text))
+    return _NAMED_ID_RE.sub(named, text_so_far)
+
+
+def readable_problem(message: str, logic: FlowLogic | None, facts: str) -> str:
+    """A check's message for a person: without the advice to the model and without ids."""
+    return name_ids(message.rsplit("; ", 1)[0], logic, facts)
 
 
 def _branch_name(decision: Decision) -> str:
@@ -263,15 +370,24 @@ def check_items(
     logic: FlowLogic,
     coverage: Collection[str],
     facts: str,
+    *,
+    part: Collection[str] | None = None,
 ) -> list[Violation]:
-    """Every way the items disagree with the facts, in rule order."""
+    """Every way the items disagree with the facts, in rule order.
+
+    `part` holds the ids of the steps a prompt about one part of a large flow asks for: calls
+    and EXITs of other parts are then not accepted, and only its own decisions need an item.
+    """
     items = list(items)
     shown = set(_SHOWN_ID_RE.findall(facts))  # a call cut from the prompt cannot be required
+    required = shown if part is None else shown & set(part)
     found: list[Violation] = []
     listed: set[str] = set()
     earlier: list[tuple[int, CallContext]] = []
     for number, item in enumerate(items, 1):
         found += _references(logic, number, item)
+        if part is not None:
+            found += _outside(number, item, logic, part)
         calls = [call for call_id in item.calls if (call := _call(logic, call_id)) is not None]
         exits = [step for exit_id in item.exits if (step := _exit(logic, exit_id)) is not None]
         listed.update(call.id for call in calls)
@@ -280,7 +396,7 @@ def check_items(
         found += _sequence(number, calls, earlier)
         earlier += [(number, call) for call in calls]
     for call_id in coverage:
-        if call_id not in listed and call_id in shown:
+        if call_id not in listed and call_id in required:
             target = logic.call(call_id).target
             found.append(
                 Violation(
@@ -290,8 +406,8 @@ def check_items(
             )
     covered = {item.decision for item in items if item.decision}
     covered |= {item.case.split(".", 1)[0] for item in items if item.case}
-    for decision in significant_decisions(logic):
-        if decision.id not in covered and decision.id in shown:
+    for decision in significant_decisions(logic, None if part is None else required):
+        if decision.id not in covered and decision.id in required:
             found.append(
                 Violation(
                     FlowRule.R4,
@@ -328,6 +444,22 @@ def _references(logic: FlowLogic, number: int, item: FlowItem) -> list[Violation
         if _exit(logic, exit_id) is None:
             found.append(Violation(FlowRule.R1, f"item {number}: {exit_id} is not an EXIT id"))
     return found
+
+
+def _outside(
+    number: int, item: FlowItem, logic: FlowLogic, part: Collection[str]
+) -> list[Violation]:
+    """Calls and EXITs that exist but belong to another part of the flow."""
+    known = [call_id for call_id in item.calls if _call(logic, call_id) is not None]
+    known += [exit_id for exit_id in item.exits if _exit(logic, exit_id) is not None]
+    return [
+        Violation(
+            FlowRule.R1,
+            f"item {number}: {step_id} is not a step of this part; leave it out",
+        )
+        for step_id in known
+        if step_id not in part
+    ]
 
 
 def _innermost_case(step: CallContext | ExitEffect) -> GuardTerm | None:
@@ -381,29 +513,29 @@ def _placement(
     return found
 
 
-def _wording(
-    logic: FlowLogic, number: int, item: FlowItem, calls: list[CallContext], facts: str
-) -> list[Violation]:
-    found: list[Violation] = []
-    text = item.text
+def unknown_values(text: str, facts: str) -> list[str]:
+    """Quoted and all-capitals values in *text* that the facts do not contain."""
+    found: list[str] = []
     for match in _QUOTED_RE.finditer(text):
         value = match.group(1) or match.group(2) or ""
         if value.strip() and value not in facts:
-            found.append(
-                Violation(
-                    FlowRule.R5,
-                    f'item {number} names the value "{value}", which is not in the facts',
-                )
-            )
+            found.append(f'"{value}"')
     for match in _CAPS_RE.finditer(text):
         word = match.group(0)
         if word in _CAPS_ALLOWED or re.search(rf"(?<![\w$]){re.escape(word)}(?![\w$])", facts):
             continue
-        found.append(
-            Violation(
-                FlowRule.R5, f"item {number} names the value {word}, which is not in the facts"
-            )
-        )
+        found.append(word)
+    return found
+
+
+def _wording(
+    logic: FlowLogic, number: int, item: FlowItem, calls: list[CallContext], facts: str
+) -> list[Violation]:
+    text = item.text
+    found = [
+        Violation(FlowRule.R5, f"item {number} names the value {value}, which is not in the facts")
+        for value in unknown_values(text, facts)
+    ]
     guarded = [
         call.id
         for call in calls
@@ -473,10 +605,17 @@ def _sequence(
     return []
 
 
-def significant_decisions(logic: FlowLogic) -> list[Decision]:
-    """Decisions whose cases call services that can run, or leave; the first few."""
+def significant_decisions(
+    logic: FlowLogic, among: Collection[str] | None = None
+) -> list[Decision]:
+    """Decisions whose cases call services that can run, or leave; the first few.
+
+    `among` limits them to the decisions with these ids (one part of a large flow).
+    """
     found: list[Decision] = []
     for decision in logic.decisions:
+        if among is not None and decision.id not in among:
+            continue
         decides = any(
             case.ends_with
             or any(logic.call(call_id).reach is not Reach.UNREACHABLE for call_id in case.call_ids)
@@ -508,14 +647,20 @@ def correction_prompt(problems: list[str]) -> str:
 # --- the prompt ----------------------------------------------------------------------------
 
 
-def decisions_block(logic: FlowLogic) -> str:
-    """The decisions and their cases with the calls in each, for the model to reference."""
+def decisions_block(logic: FlowLogic, only: Collection[str] | None = None) -> str:
+    """The decisions and their cases with the calls in each, for the model to reference.
+
+    `only` holds the ids shown in a prompt about one part of a large flow: other decisions,
+    cases, calls and EXITs are left out.
+    """
     if not logic.decisions and not logic.calls:
         return ""
     lines = [
         "decisions (ids for detailed_steps; conditions as written, the tool adds them to the "
         "text):"
     ]
+    if only is not None:
+        return _part_decisions(logic, only, lines)
     for decision in logic.decisions[:MAX_PROMPT_DECISIONS]:
         head = f"  {decision.id} {_branch_name(decision).removeprefix('the ')}"
         if decision.guard.terms:
@@ -545,6 +690,41 @@ def decisions_block(logic: FlowLogic) -> str:
         if hidden:
             lines.append(f"  ... and {hidden} more call(s)")
     return "\n".join(lines)
+
+
+def _part_decisions(logic: FlowLogic, only: Collection[str], lines: list[str]) -> str:
+    """`decisions_block` for the ids one part shows; "" when none of them has a condition."""
+    decisions = [item for item in logic.decisions if item.id in only]
+    for decision in decisions[:MAX_PROMPT_DECISIONS]:
+        head = f"  {decision.id} {_branch_name(decision).removeprefix('the ')}"
+        lines.append(f"{head}:")
+        shown = [case for case in decision.cases if case.id in only]
+        for case in shown:
+            calls = ", ".join(item for item in case.call_ids if item in only)
+            ends = ", ".join(item for item in case.ends_with if item in only)
+            never = " (never runs)" if case.unreachable_rule else ""
+            lines.append(
+                f"    {case.id} {condition_text(decision, case)}{never}: {calls or 'no calls'}"
+                + (f"; then {ends} leaves" if ends else "")
+            )
+        if len(shown) < len(decision.cases):
+            lines.append(
+                "    its other cases are in other parts: say nothing about them, nor about no "
+                "case matching"
+            )
+        elif decision.falls_through:
+            lines.append("    no case matches: nothing runs")
+    others = [
+        call
+        for call in logic.calls
+        if call.id in only and call.guard.terms and _innermost_case(call) is None
+    ]
+    if others:
+        lines.append("other calls with conditions:")
+        for call in others[:MAX_PROMPT_CALL_LINES]:
+            when = "never" if call.reach is Reach.UNREACHABLE else guard_text(logic, call.guard)
+            lines.append(f"  {call.id} {code_span(call.target)}: {when}")
+    return "\n".join(lines) if decisions or others else ""
 
 
 # --- the facts hash ------------------------------------------------------------------------

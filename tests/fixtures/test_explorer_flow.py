@@ -1,15 +1,16 @@
-"""M14 stage 6: the conditional flow of a FLOW service in the explorer (`flows/<id>.json`).
+"""How a FLOW service runs in the explorer (`flows/<id>.json`).
 
-Python computes the control model, the field origins and the scenarios, and prepares every
-display string with the same wording as the service pages; the app only shows them. Mapping
-literals are never exported; condition values (case labels) are shown unless the build
-excludes them.
+Python derives the steps and the sources of the tested fields and writes every text, in the
+words of the service page's "How It Runs"; the app only shows them. Mapping literals are never
+exported; condition values (case labels) are shown unless the build excludes them. The ids of
+the analysis (D1, C3) are for the model and are never shown.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,7 @@ from wm_doc.cli import app
 from wm_doc.config import load_config
 from wm_doc.explorer.build import ExplorerOptions, build_bundle
 from wm_doc.explorer.contract import FlowView
-from wm_doc.explorer.flow import MAX_FLOW_CALLS, MAX_OUTLINE_STEPS, flow_view
+from wm_doc.explorer.flow import MAX_FLOW_STEPS, flow_view
 from wm_doc.explorer.inputs import explorer_inputs
 from wm_doc.explorer.synthetic import FAKE_SECRETS, write_demo_packages
 from wm_doc.explorer.text import TextGuard
@@ -31,7 +32,7 @@ from wm_doc.ir import AnalysisResult
 
 PROCESS = "orders.api:processOrder"
 MAPSET_LITERAL = "UNCHECKED"  # set by processOrder before its decisions; never exported
-FEASIBILITY = ("possible", "conditional", "unresolved")
+ID_RE = re.compile(r"\b(?:D\d+(?:\.c\d+)?|C\d+|E\d+|S\d+)\b")
 
 
 @pytest.fixture(scope="module")
@@ -80,6 +81,15 @@ def _plain(segments: list[dict[str, Any]]) -> str:
     )
 
 
+def _lines(steps: list[dict[str, Any]], depth: int = 0) -> list[str]:
+    """The steps as an indented list, the way the app nests them."""
+    found = []
+    for step in steps:
+        found.append("  " * depth + _plain(step["text"]) + (" (never)" if step["never"] else ""))
+        found += _lines(step["children"], depth + 1)
+    return found
+
+
 def _steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     found = []
     for step in steps:
@@ -122,72 +132,76 @@ def test_the_manifest_digest_covers_the_flow_files(built: dict[str, bytes]) -> N
 # --- what a flow file says ---------------------------------------------------------------------
 
 
-def test_decisions_show_conditions_and_link_their_calls(built: dict[str, bytes]) -> None:
+def test_the_steps_are_in_plain_words(built: dict[str, bytes]) -> None:
     flow = _flow(built, PROCESS)
+
+    assert _lines(flow["steps"]) == [
+        "Depending on `/order/status`",
+        "  `ACTIVE`",
+        "    Calls `orders.api:validateOrder`",
+        "  `CANCELLED`",
+        "    Calls `orders.api:cancelOrder`",
+        "  otherwise",
+        "    Calls `common.log:logEvent`",
+        "Depending on `/validationStatus`",
+        "  `true`",
+        "    Calls `orders.db:insertOrder`",
+        "  `false`",
+        "    Calls `common.error:handleError`",
+        "    Leaves the service with failure",
+        "  any other value",
+        "    Nothing runs",
+        "  missing",
+        "    This step fails",
+    ]
+    assert flow["stepsHidden"] == 0
+    assert "in the order they run" in flow["intro"]
+
+
+def test_calls_link_the_analysed_service(built: dict[str, bytes]) -> None:
     validate = _detail(built, "orders.api:validateOrder")["id"]
 
-    first = flow["decisions"][0]
-    conditions = {case["id"]: _plain(case["condition"]) for case in first["cases"]}
+    [step] = [
+        step
+        for step in _steps(_flow(built, PROCESS)["steps"])
+        if "orders.api:validateOrder" in _plain(step["text"])
+    ]
 
-    assert first["id"] == "D1"
-    assert _plain(first["heading"]).startswith("BRANCH on `/order/status`")
-    assert conditions == {
-        "D1.c1": "`/order/status` is `ACTIVE`",
-        "D1.c2": "`/order/status` is `CANCELLED`",
-        "D1.c3": "no other case matches",
+    assert step["kind"] == "call"
+    assert step["targetId"] == validate
+    assert {"kind": "code", "code": "orders.api:validateOrder", "ref": validate} in step["text"]
+    # A platform or outside service is named, not linked.
+    outside = [
+        step
+        for step in _steps(_flow(built, "orders.api:createOrder")["steps"])
+        if "pub.client:http" in _plain(step["text"])
+    ]
+    assert [step["targetId"] for step in outside] == [None]
+
+
+def test_the_tested_fields_say_where_they_may_come_from(built: dict[str, bytes]) -> None:
+    flow = _flow(built, PROCESS)
+
+    assert {item["path"]: _plain(item["text"]) for item in flow["sources"]} == {
+        "/order/status": "the input `/order` of this service",
+        "/validationStatus": (
+            "a fixed value set in this service; or what `orders.api:validateOrder` returns in "
+            "`/valid`"
+        ),
     }
-    link = {"kind": "code", "code": "orders.api:validateOrder", "ref": validate}
-    assert link in first["cases"][0]["calls"]
-    second = flow["decisions"][1]
-    assert second["cases"][1]["ends"]  # the "false" case ends with EXIT $flow FAILURE
-    assert second["noMatch"] is not None
+    assert "called before the decision may also change them" in flow["sourcesIntro"]
 
 
-def test_calls_say_when_they_run_and_how_certain_that_is(built: dict[str, bytes]) -> None:
-    flow = _flow(built, PROCESS)
-    validate = _detail(built, "orders.api:validateOrder")["id"]
-
-    calls = {call["id"]: call for call in flow["calls"]}
-
-    assert calls["C1"]["target"] == "orders.api:validateOrder"
-    assert calls["C1"]["targetId"] == validate
-    assert _plain(calls["C1"]["runsWhen"]) == "D1 = `ACTIVE`"
-    assert calls["C1"]["certainty"] == "derived"
-    assert calls["C1"]["reach"] == "conditional"
-    assert calls["C5"]["target"] == "common.error:handleError"
+def test_no_id_of_the_analysis_reaches_a_flow_file(built: dict[str, bytes]) -> None:
+    for path, content in built.items():
+        if path.startswith("flows/"):
+            flow = json.loads(content)
+            shown = [_plain(step["text"]) for step in _steps(flow["steps"])]
+            shown += [_plain(item["text"]) for item in flow["sources"]]
+            assert not [text for text in shown if ID_RE.search(text)], path
 
 
-def test_field_origins_carry_certainty_basis_and_evidence(built: dict[str, bytes]) -> None:
-    flow = _flow(built, PROCESS)
-
-    field = flow["decisions"][1]["fields"][0]
-
-    assert field["path"] == "/validationStatus"
-    texts = [_plain(origin["text"]) for origin in field["origins"]]
-    assert any(text.startswith("copied from `/valid` in the output map of C1") for text in texts)
-    assert any(text.startswith("set to a literal (literal, not exported)") for text in texts)
-    for origin in field["origins"]:
-        assert origin["certainty"] in ("observed", "derived", "possible", "unknown")
-        if origin["depth"] == 0:  # mapping lines of this service
-            assert origin["basis"] == "flow-xml"
-            assert origin["evidence"]["path"].endswith("flow.xml")
-    # Where the copied /valid comes from: what the called service declares, and the caller.
-    nested = {origin["basis"] for origin in field["origins"] if origin["depth"] == 1}
-    assert nested == {"callee-signature", "caller-pipeline"}
-    assert {origin["copied"] for origin in field["origins"] if origin["depth"] == 1} == {"/valid"}
-
-
-def test_scenarios_combine_the_dependent_decisions(built: dict[str, bytes]) -> None:
-    flow = _flow(built, PROCESS)
-
-    table = flow["scenarios"][0]
-
-    assert table["decisions"] == ["D1", "D2"]
-    assert table["rows"]
-    assert all(row["feasibility"] in FEASIBILITY for row in table["rows"])
-
-
-def test_a_ruled_out_outcome_never_names_the_literal(tmp_path: Path) -> None:
+def test_a_field_set_to_a_literal_never_names_it(tmp_path: Path) -> None:
     pkg = FlowPackage(tmp_path, "Lit")
     pkg.service(
         "lit.api:route",
@@ -205,13 +219,8 @@ def test_a_ruled_out_outcome_never_names_the_literal(tmp_path: Path) -> None:
 
     assert found is not None
     payload = json.loads(dump(found[1]))
-    notes = [_plain(note) for table in payload["scenarios"] for note in table["notes"]]
-    assert any(
-        note.startswith(
-            "Ruled out: D1 = `A`; D2 = `ok`: `/s` is always one literal (literal, not exported)"
-        )
-        for note in notes
-    ), notes
+    sources = {item["path"]: _plain(item["text"]) for item in payload["sources"]}
+    assert sources["/s"].startswith("a fixed value set in this service")
     text = dump(found[1]).decode("utf-8")
     assert "lit-value-one" not in text and "lit-value-two" not in text
 
@@ -225,20 +234,6 @@ def test_mapping_literals_and_secrets_never_reach_a_flow_file(built: dict[str, b
     assert b"Rejected" not in text  # the EXIT failure message
 
 
-def test_the_outline_follows_the_flow_with_ids(built: dict[str, bytes]) -> None:
-    flow = _flow(built, PROCESS)
-
-    steps = _steps(flow["outline"])
-    by_ref = {step["ref"]: step for step in steps if step["ref"]}
-
-    assert [step["kind"] for step in flow["outline"]] == ["map", "branch", "branch"]
-    assert [child["ref"] for child in by_ref["D1"]["children"]] == ["D1.c1", "D1.c2", "D1.c3"]
-    assert [child["ref"] for child in by_ref["D1.c1"]["children"]] == ["C1"]
-    assert by_ref["C1"]["targetId"] == _detail(built, "orders.api:validateOrder")["id"]
-    assert [child["kind"] for child in by_ref["D2.c2"]["children"]] == ["call", "exit"]
-    assert flow["outlineHidden"] == 0
-
-
 # --- condition values --------------------------------------------------------------------------
 
 
@@ -246,18 +241,20 @@ def test_condition_values_can_be_left_out(packages: Path, analysis: AnalysisResu
     files = _build(packages, analysis, "excluded")
 
     flow = _flow(files, PROCESS)
-    first = flow["decisions"][0]
     text = b"".join(content for path, content in files.items() if path.startswith("flows/"))
 
     assert json.loads(files["manifest.json"])["disclosure"]["conditionValues"] == "excluded"
-    assert _plain(first["cases"][0]["condition"]) == "`/order/status` is a value (withheld)"
-    assert _plain(first["cases"][2]["condition"]) == "no other case matches"
+    lines = _lines(flow["steps"])
+    assert lines[:2] == ["Depending on `/order/status`", "  a withheld value"]
+    assert "  otherwise" in lines
     for value in (b"ACTIVE", b"CANCELLED", b"`true`", b"`false`"):
         assert value not in text, value
     # The facts are the same; only the values are not shown.
     included = _flow(_build(packages, analysis), PROCESS)
-    assert [call["id"] for call in flow["calls"]] == [call["id"] for call in included["calls"]]
-    assert len(flow["scenarios"][0]["rows"]) == len(included["scenarios"][0]["rows"])
+    assert [step["kind"] for step in _steps(flow["steps"])] == [
+        step["kind"] for step in _steps(included["steps"])
+    ]
+    assert flow["sources"] == included["sources"]
 
 
 LONG_LABEL = "LONGLABEL-" + "q" * 130  # shortened in code spans; never shown in part either
@@ -292,48 +289,32 @@ def test_no_case_label_reaches_a_flow_file_when_values_are_left_out(tmp_path: Pa
         assert fragment in dump(shown[1]).decode("utf-8") or fragment == "qqqqqqqq"
     view = json.loads(text)
     # The facts are the same: the EXIT leaves the case's step and the call after it never runs.
-    assert [_plain(line) for line in view["exits"]][0].startswith("E1 leaves the SEQUENCE (line ")
-    assert "(label withheld) with success" in _plain(view["exits"][0])
-    assert view["neverRun"]
-    assert _plain(view["decisions"][1]["cases"][0]["condition"]) == (
-        "(expression withheld; it tests `/kind`)"
-    )
+    lines = _lines(view["steps"])
+    assert "    Leaves the SEQUENCE (label withheld) around it with success" in lines
+    assert "    Calls `labels.api:b` (never)" in lines
+    assert "  a withheld condition on `/kind`" in lines
 
 
-def test_cases_per_decision_are_capped(tmp_path: Path) -> None:
-    pkg = FlowPackage(tmp_path, "Many")
-    pkg.service(
-        "many.api:route",
-        branch(*[case(f"V{n}", invoke(f"many.api:c{n}")) for n in range(45)], switch="/kind"),
-        inputs=[string("kind")],
-    )
-
-    found = flow_view(
-        pkg.analyze().services[0], "svc", {}, TextGuard(), {}, condition_values="included"
-    )
-
-    assert found is not None
-    decision = found[1].decisions[0]
-    assert len(decision.cases) == 40 and decision.cases_hidden == 5
-
-
-def test_hidden_outline_steps_are_counted_as_the_outline_walks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_hidden_steps_are_counted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import wm_doc.explorer.flow as flow_module
 
     service = _wide_service(tmp_path, cases=4, calls_per_case=10).services[0]
-    monkeypatch.setattr(flow_module, "OUTLINE_BYTES", 100_000_000)
-    monkeypatch.setattr(flow_module, "MAX_OUTLINE_STEPS", 100_000)
-    whole = flow_view(service, "svc", {}, TextGuard(), {}, condition_values="included")
-    monkeypatch.setattr(flow_module, "MAX_OUTLINE_STEPS", 300)
-    capped = flow_view(service, "svc", {}, TextGuard(), {}, condition_values="included")
 
-    assert whole is not None and capped is not None
-    total = len(_steps([step.model_dump(by_alias=True) for step in whole[1].outline]))
-    shown = len(_steps([step.model_dump(by_alias=True) for step in capped[1].outline]))
-    assert shown == 300
-    assert shown + capped[1].outline_hidden == total
+    def view(steps: int, size: int) -> FlowView:
+        monkeypatch.setattr(flow_module, "MAX_FLOW_STEPS", steps)
+        monkeypatch.setattr(flow_module, "STEP_BYTES", size)
+        found = flow_view(service, "svc", {}, TextGuard(), {}, condition_values="included")
+        assert found is not None
+        return found[1]
+
+    whole = view(100_000, 100_000_000)
+    total = _count(whole)
+    assert whole.steps_hidden == 0
+    capped = view(300, 100_000_000)
+    assert _count(capped) == 300 and capped.steps_hidden == total - 300
+    # The same when the bytes run out first: what is left out is always counted.
+    small = view(100_000, 20_000)
+    assert 0 < _count(small) < 300 and small.steps_hidden == total - _count(small)
 
 
 def test_the_cli_takes_the_condition_values_option(packages: Path, tmp_path: Path) -> None:
@@ -377,21 +358,20 @@ def _wide_service(root: Path, cases: int, calls_per_case: int) -> AnalysisResult
     return pkg.analyze()
 
 
-def test_outline_and_lists_are_capped(tmp_path: Path) -> None:
+def _count(view: FlowView) -> int:
+    return len(_steps([step.model_dump(by_alias=True) for step in view.steps]))
+
+
+def test_a_large_flow_is_capped(tmp_path: Path) -> None:
     service = _wide_service(tmp_path, cases=4, calls_per_case=10).services[0]
 
     found = flow_view(service, "svc", {}, TextGuard(), {}, condition_values="included")
 
     assert found is not None
     _ref, view = found
-    shown = _steps([step.model_dump(by_alias=True) for step in view.outline])
-    assert len(shown) <= MAX_OUTLINE_STEPS
-    assert view.outline_hidden > 0
-    # Counts and byte budgets both cap a part; what is left out is always counted.
-    assert len(view.calls) <= MAX_FLOW_CALLS and view.calls_hidden > 0
-    assert len(view.calls) + view.calls_hidden == 45 * 4 * 10
-    assert len(view.decisions) <= 40 and view.decisions_hidden >= 5
-    assert len(view.decisions) + view.decisions_hidden == 45
+    assert _count(view) <= MAX_FLOW_STEPS
+    assert view.steps_hidden > 0
+    assert len(view.sources) == 20 and view.sources_hidden == 25
     assert len(dump(view)) < 200_000
 
 

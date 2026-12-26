@@ -36,7 +36,8 @@ from wm_doc.flow_logic import (
 )
 from wm_doc.flow_semantics import RULES_BY_ID, RuleStatus, rule
 from wm_doc.ir import AnalysisResult
-from wm_doc.render.flow_markdown import render_decision_facts, render_decisions_section
+from wm_doc.render.flow_markdown import render_decisions_section
+from wm_doc.render.flow_outline import flow_outline, render_flow_facts
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "wm_doc"
 LABEL_RE = re.compile(r"assumption (S\d+(?:, S\d+)*)")
@@ -67,11 +68,10 @@ class Subject:
         return render_decisions_section(self.logic, self.lineage)
 
     def facts(self) -> str:
-        return render_decision_facts(self.logic, self.lineage)
+        return render_flow_facts(flow_outline(self.service, self.logic, self.lineage))
 
-    def line(self, needle: str, *, facts: bool = False) -> str:
-        source = self.facts() if facts else self.text()
-        return next(line for line in source.splitlines() if needle in line)
+    def line(self, needle: str) -> str:
+        return next(line for line in self.text().splitlines() if needle in line)
 
 
 def _subject(tmp_path: Path, *steps: str, free_text: ExtractionMode | None = None) -> Subject:
@@ -117,7 +117,7 @@ def test_a_missing_switch_without_null_or_default_is_never_a_certain_success(
     row = subject.line("no case matches")
     assert "(S7)" in row
     assert "`/s` is missing the BRANCH fails instead (S31)" in row
-    assert "fails" in subject.line("no case matches", facts=True)
+    assert "- missing: this step fails" in subject.facts()
 
 
 @pytest.mark.parametrize("label", ["$null", "$default"])
@@ -130,7 +130,7 @@ def test_a_null_or_default_case_takes_a_missing_switch(tmp_path: Path, label: st
     decision = subject.logic.decision("D1")
     assert not decision.missing_fails
     assert "the BRANCH fails" not in subject.text()
-    assert "the BRANCH fails" not in subject.facts()
+    assert "this step fails" not in subject.facts()
 
 
 def test_label_expressions_do_not_fail_for_a_missing_field(tmp_path: Path) -> None:
@@ -628,7 +628,8 @@ def _everything(tmp_path: Path) -> Subject:
 
 def test_rendered_assumption_labels_name_only_assumed_rules(tmp_path: Path) -> None:
     subject = _everything(tmp_path)
-    text = subject.text() + "\n" + subject.facts()
+    text = subject.text()
+    assert not LABEL_RE.search(subject.facts())  # readers see no rules
 
     named = {rule_id for match in LABEL_RE.finditer(text) for rule_id in match[1].split(", ")}
     assert named
@@ -689,7 +690,7 @@ def test_a_status_change_never_changes_the_facts_hash(
         monkeypatch.setitem(RULES_BY_ID, rule_id, replace(RULES_BY_ID[rule_id], status=flipped))
 
     assert snapshot() == (hashed, block)
-    assert "### Decisions" in block
+    assert "### How it runs" in block
 
 
 def test_no_text_names_an_assumption_by_hand() -> None:

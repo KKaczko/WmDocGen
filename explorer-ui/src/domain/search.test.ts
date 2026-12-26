@@ -33,6 +33,17 @@ const index: SearchIndex = {
     { name: "ORDER_LINES", uses: [{ serviceId: "00000000000000bb", access: "read" }] },
     { name: "LOG", uses: [] },
   ],
+  entries: [
+    {
+      id: "00000000000000cc",
+      name: "orders.triggers:onCancelled",
+      package: "OrdersApi",
+      kind: "JMS trigger",
+      label: "JMS queue orders/CancelQueue",
+      description: "approved",
+      purpose: "Withdraws an order.",
+    },
+  ],
 };
 const searcher = createSearcher(index);
 const names = (text: string) => searcher.query(text).map((hit) => hit.item.name);
@@ -90,6 +101,15 @@ describe("createSearcher", () => {
     expect(both.query("orders")[0]?.item.name).toBe("db.util:orders");
   });
 
+  it("finds entry points by their name and by what they listen to", () => {
+    const found = [["entry", "orders.triggers:onCancelled"]];
+    for (const text of ["cancelled", "cancelqueue", "withdraws"]) {
+      expect(searcher.query(text).map((hit) => [hit.type, hit.item.name])).toEqual(found);
+    }
+    const types = searcher.query("order").map((hit) => hit.type);
+    expect(types.lastIndexOf("service")).toBeLessThan(types.indexOf("entry"));
+  });
+
   it("lists packages after services and ignores empty queries", () => {
     const hits = searcher.query("ordersapi");
     expect(hits.at(-1)?.type).toBe("package");
@@ -98,7 +118,8 @@ describe("createSearcher", () => {
 
   it("is deterministic and limited", () => {
     expect(names("o")).toEqual(names("o"));
-    expect(searcher.query("o", { services: 2, packages: 0, tables: 0 })).toHaveLength(2);
+    const limits = { services: 2, entries: 0, packages: 0, tables: 0 };
+    expect(searcher.query("o", limits)).toHaveLength(2);
   });
 
   it("stays fast at production size", () => {

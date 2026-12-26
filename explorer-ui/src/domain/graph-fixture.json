@@ -1014,6 +1014,44 @@
  },
  "search": {
   "contract": "wm-doc-explorer.v1",
+  "entries": [
+   {
+    "description": "none",
+    "id": "be367e5e6f714403",
+    "kind": "REST v1 handler",
+    "label": "HTTP GET /rest/orders/rest/order",
+    "name": "orders.rest.order:_get",
+    "package": "OrdersApi",
+    "purpose": null
+   },
+   {
+    "description": "none",
+    "id": "a1468277b395f8ad",
+    "kind": "REST v1 handler",
+    "label": "HTTP POST /rest/orders/rest/order",
+    "name": "orders.rest.order:_post",
+    "package": "OrdersApi",
+    "purpose": null
+   },
+   {
+    "description": "none",
+    "id": "d77e0d54cd8c1d17",
+    "kind": "JMS trigger",
+    "label": "queue orders/CancelQueue",
+    "name": "orders.triggers:onOrderCancelled",
+    "package": "OrdersApi",
+    "purpose": null
+   },
+   {
+    "description": "none",
+    "id": "3cdc0f06379457d8",
+    "kind": "webMethods messaging trigger",
+    "label": "document orders.docs:Order",
+    "name": "orders.triggers:onOrderReceived",
+    "package": "OrdersApi",
+    "purpose": null
+   }
+  ],
   "packages": [
    {
     "id": "52b3898e6a288106",

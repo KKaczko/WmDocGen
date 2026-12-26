@@ -34,7 +34,8 @@ from wm_doc.flow_lineage import (
 )
 from wm_doc.flow_logic import Certainty, FlowLogic, GuardKind, compute_flow_logic
 from wm_doc.ir import AnalysisResult, FlowService
-from wm_doc.render.flow_markdown import render_decision_facts, render_decisions_section
+from wm_doc.render.flow_markdown import render_decisions_section
+from wm_doc.render.flow_outline import flow_outline, render_flow_facts
 
 SUBJECT = "lineage.api:subject"
 Extra = dict[str, tuple[list[str], list[Field]]]
@@ -585,15 +586,6 @@ def test_a_failing_output_map_feeds_the_next_alternative(
     assert (OriginKind.COPY in kinds) is not rolled_back
 
 
-def test_the_facts_block_caps_the_cases(tmp_path: Path) -> None:
-    cases = [case(f"V{index}", invoke(f"x.api:v{index}")) for index in range(60)]
-    subject = _subject(tmp_path, branch(*cases, switch="/s"))
-
-    text = render_decision_facts(subject.logic, subject.lineage)
-    assert "  - ... and 20 more case(s)" in text
-    assert "D1.c41" not in text
-
-
 # --- invariants and output -----------------------------------------------------------------
 
 
@@ -614,19 +606,23 @@ def test_origins_are_deterministic_and_resolve(tmp_path: Path) -> None:
             assert variable.calls_in_between == ()
 
 
-def test_description_facts_list_the_decisions(tmp_path: Path) -> None:
+def test_description_facts_say_how_the_flow_runs(tmp_path: Path) -> None:
     subject = _process_order(tmp_path)
-    text = render_decision_facts(subject.logic, subject.lineage)
+    text = render_flow_facts(flow_outline(subject.service, subject.logic, subject.lineage))
 
-    assert text.startswith("### Decisions")
-    assert "  - D1.c1 `/request/status` is `ACTIVE`: C1 `systemA:validateOrder`" in text
-    assert "  - `/request/status`: comes from: a declared input of this service" in text
-    assert "  - `/validationStatus`: may come from: copied from `/result/status`" in text
-    assert "calls before it may change it: C1, C2" in text
+    assert text.startswith("### How it runs")
+    assert "1. Depending on `/request/status`:" in text
+    assert "   - `ACTIVE`: calls `systemA:validateOrder`" in text
+    assert "- `/request/status`: the input of this service" in text
+    assert (
+        "- `/validationStatus`: what `systemA:validateOrder` returns in `/result/status`; or "
+        "the caller"
+    ) in text
+    assert "(a service called before the decision may also change them)" in text
     assert "\n## " not in text
 
 
-def test_the_facts_block_gains_decisions_without_changing_the_hash(tmp_path: Path) -> None:
+def test_the_facts_block_shows_the_flow_without_changing_the_hash(tmp_path: Path) -> None:
     from wm_doc.describer import deterministic_facts, render_facts_block
     from wm_doc.effects import compute_service_facts
 
@@ -638,18 +634,18 @@ def test_the_facts_block_gains_decisions_without_changing_the_hash(tmp_path: Pat
     by_name = {item.identity.full_name: item for item in analysis.services}
 
     block = render_facts_block(by_name[SUBJECT], facts[SUBJECT])
-    assert "### Decisions" in block
+    assert "### How it runs" in block
     plain = render_facts_block(by_name["lineage.api:plain"], facts["lineage.api:plain"])
-    assert "### Decisions" not in plain
+    assert "### How it runs" not in plain
     hashed = deterministic_facts(by_name[SUBJECT], facts[SUBJECT], {}, lambda _name: None)
     assert "comes from" not in hashed
 
 
-def test_the_service_page_shows_origins(tmp_path: Path) -> None:
+def test_the_verbose_service_page_shows_origins(tmp_path: Path) -> None:
     from wm_doc.render.service_markdown import render_service_markdown
 
     subject = _process_order(tmp_path)
-    page = render_service_markdown(subject.service)
+    page = render_service_markdown(subject.service, verbose=True)
 
     assert "Where `/validationStatus` comes from:" in page
     assert page.index("## Decisions") < page.index("Where `/request/status` comes from:")

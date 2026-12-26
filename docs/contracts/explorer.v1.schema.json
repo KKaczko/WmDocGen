@@ -413,6 +413,16 @@
           "default": null,
           "title": "Detail"
         },
+        "factsChanged": {
+          "default": false,
+          "title": "Factschanged",
+          "type": "boolean"
+        },
+        "factsMismatch": {
+          "default": false,
+          "title": "Factsmismatch",
+          "type": "boolean"
+        },
         "model": {
           "title": "Model",
           "type": "string"
@@ -447,9 +457,93 @@
         "model",
         "detail",
         "unverifiedNames",
+        "factsMismatch",
+        "factsChanged",
         "sections"
       ],
       "title": "Description",
+      "type": "object"
+    },
+    "DescriptionPart": {
+      "additionalProperties": false,
+      "description": "One part of the detailed flow of a large service.",
+      "properties": {
+        "heading": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "code": "#/$defs/CodeSegment",
+                "text": "#/$defs/TextSegment"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TextSegment"
+              },
+              {
+                "$ref": "#/$defs/CodeSegment"
+              }
+            ]
+          },
+          "title": "Heading",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "code": "#/$defs/CodeSegment",
+                  "text": "#/$defs/TextSegment"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/TextSegment"
+                },
+                {
+                  "$ref": "#/$defs/CodeSegment"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "paragraphs": {
+          "items": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "code": "#/$defs/CodeSegment",
+                  "text": "#/$defs/TextSegment"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/TextSegment"
+                },
+                {
+                  "$ref": "#/$defs/CodeSegment"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "title": "Paragraphs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "heading",
+        "paragraphs",
+        "items"
+      ],
+      "title": "DescriptionPart",
       "type": "object"
     },
     "DescriptionSection": {
@@ -490,7 +584,11 @@
             "capabilities",
             "areas",
             "entryPoints",
-            "systemsAndData"
+            "systemsAndData",
+            "comesIn",
+            "whatHappens",
+            "decisions",
+            "failures"
           ],
           "title": "Key",
           "type": "string"
@@ -518,12 +616,20 @@
           },
           "title": "Paragraphs",
           "type": "array"
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/DescriptionPart"
+          },
+          "title": "Parts",
+          "type": "array"
         }
       },
       "required": [
         "key",
         "paragraphs",
-        "items"
+        "items",
+        "parts"
       ],
       "title": "DescriptionSection",
       "type": "object"
@@ -712,9 +818,135 @@
       "title": "Effect",
       "type": "object"
     },
+    "EntryDetail": {
+      "additionalProperties": false,
+      "description": "What happens when work arrives at one trigger or exposed service.",
+      "properties": {
+        "contract": {
+          "const": "wm-doc-explorer.v1",
+          "default": "wm-doc-explorer.v1",
+          "title": "Contract",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Description"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "code": "#/$defs/CodeSegment",
+                "text": "#/$defs/TextSegment"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TextSegment"
+              },
+              {
+                "$ref": "#/$defs/CodeSegment"
+              }
+            ]
+          },
+          "title": "Label",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "package": {
+          "$ref": "#/$defs/PackageRef"
+        },
+        "sections": {
+          "items": {
+            "$ref": "#/$defs/EntrySection"
+          },
+          "title": "Sections",
+          "type": "array"
+        }
+      },
+      "required": [
+        "contract",
+        "id",
+        "name",
+        "kind",
+        "label",
+        "package",
+        "description",
+        "sections"
+      ],
+      "title": "EntryDetail",
+      "type": "object"
+    },
+    "EntryLine": {
+      "additionalProperties": false,
+      "properties": {
+        "depth": {
+          "title": "Depth",
+          "type": "integer"
+        },
+        "text": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "code": "#/$defs/CodeSegment",
+                "text": "#/$defs/TextSegment"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TextSegment"
+              },
+              {
+                "$ref": "#/$defs/CodeSegment"
+              }
+            ]
+          },
+          "title": "Text",
+          "type": "array"
+        }
+      },
+      "required": [
+        "depth",
+        "text"
+      ],
+      "title": "EntryLine",
+      "type": "object"
+    },
     "EntryPoint": {
       "additionalProperties": false,
       "properties": {
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entry"
+        },
         "kind": {
           "title": "Kind",
           "type": "string"
@@ -751,9 +983,37 @@
       "required": [
         "kind",
         "name",
-        "path"
+        "path",
+        "entry"
       ],
       "title": "EntryPoint",
+      "type": "object"
+    },
+    "EntrySection": {
+      "additionalProperties": false,
+      "properties": {
+        "heading": {
+          "title": "Heading",
+          "type": "string"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/EntryLine"
+          },
+          "title": "Lines",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "heading",
+        "lines"
+      ],
+      "title": "EntrySection",
       "type": "object"
     },
     "Finding": {
@@ -802,563 +1062,6 @@
       "title": "Finding",
       "type": "object"
     },
-    "FlowCall": {
-      "additionalProperties": false,
-      "properties": {
-        "assumptions": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Assumptions"
-        },
-        "certainty": {
-          "enum": [
-            "observed",
-            "derived",
-            "possible",
-            "unknown"
-          ],
-          "title": "Certainty",
-          "type": "string"
-        },
-        "how": {
-          "enum": [
-            "step",
-            "transformer"
-          ],
-          "title": "How",
-          "type": "string"
-        },
-        "id": {
-          "title": "Id",
-          "type": "string"
-        },
-        "reach": {
-          "enum": [
-            "normal",
-            "conditional",
-            "failure-path",
-            "unreachable"
-          ],
-          "title": "Reach",
-          "type": "string"
-        },
-        "runsWhen": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Runswhen",
-          "type": "array"
-        },
-        "target": {
-          "title": "Target",
-          "type": "string"
-        },
-        "targetId": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Targetid"
-        }
-      },
-      "required": [
-        "id",
-        "target",
-        "targetId",
-        "how",
-        "runsWhen",
-        "certainty",
-        "assumptions",
-        "reach"
-      ],
-      "title": "FlowCall",
-      "type": "object"
-    },
-    "FlowCase": {
-      "additionalProperties": false,
-      "properties": {
-        "calls": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Calls",
-          "type": "array"
-        },
-        "condition": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Condition",
-          "type": "array"
-        },
-        "ends": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Ends",
-          "type": "array"
-        },
-        "id": {
-          "title": "Id",
-          "type": "string"
-        },
-        "never": {
-          "title": "Never",
-          "type": "boolean"
-        },
-        "notes": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Notes",
-          "type": "array"
-        }
-      },
-      "required": [
-        "id",
-        "condition",
-        "calls",
-        "ends",
-        "notes",
-        "never"
-      ],
-      "title": "FlowCase",
-      "type": "object"
-    },
-    "FlowDecision": {
-      "additionalProperties": false,
-      "properties": {
-        "cases": {
-          "items": {
-            "$ref": "#/$defs/FlowCase"
-          },
-          "title": "Cases",
-          "type": "array"
-        },
-        "casesHidden": {
-          "title": "Caseshidden",
-          "type": "integer"
-        },
-        "evaluatedWhen": {
-          "anyOf": [
-            {
-              "items": {
-                "discriminator": {
-                  "mapping": {
-                    "code": "#/$defs/CodeSegment",
-                    "text": "#/$defs/TextSegment"
-                  },
-                  "propertyName": "kind"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/$defs/TextSegment"
-                  },
-                  {
-                    "$ref": "#/$defs/CodeSegment"
-                  }
-                ]
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Evaluatedwhen"
-        },
-        "fields": {
-          "items": {
-            "$ref": "#/$defs/FlowField"
-          },
-          "title": "Fields",
-          "type": "array"
-        },
-        "fieldsHidden": {
-          "title": "Fieldshidden",
-          "type": "integer"
-        },
-        "heading": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Heading",
-          "type": "array"
-        },
-        "id": {
-          "title": "Id",
-          "type": "string"
-        },
-        "inLoop": {
-          "title": "Inloop",
-          "type": "boolean"
-        },
-        "noMatch": {
-          "anyOf": [
-            {
-              "items": {
-                "discriminator": {
-                  "mapping": {
-                    "code": "#/$defs/CodeSegment",
-                    "text": "#/$defs/TextSegment"
-                  },
-                  "propertyName": "kind"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/$defs/TextSegment"
-                  },
-                  {
-                    "$ref": "#/$defs/CodeSegment"
-                  }
-                ]
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Nomatch"
-        },
-        "notes": {
-          "items": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "code": "#/$defs/CodeSegment",
-                  "text": "#/$defs/TextSegment"
-                },
-                "propertyName": "kind"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/TextSegment"
-                },
-                {
-                  "$ref": "#/$defs/CodeSegment"
-                }
-              ]
-            },
-            "type": "array"
-          },
-          "title": "Notes",
-          "type": "array"
-        },
-        "unfollowed": {
-          "items": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "code": "#/$defs/CodeSegment",
-                  "text": "#/$defs/TextSegment"
-                },
-                "propertyName": "kind"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/TextSegment"
-                },
-                {
-                  "$ref": "#/$defs/CodeSegment"
-                }
-              ]
-            },
-            "type": "array"
-          },
-          "title": "Unfollowed",
-          "type": "array"
-        }
-      },
-      "required": [
-        "id",
-        "heading",
-        "evaluatedWhen",
-        "inLoop",
-        "notes",
-        "cases",
-        "casesHidden",
-        "noMatch",
-        "fields",
-        "fieldsHidden",
-        "unfollowed"
-      ],
-      "title": "FlowDecision",
-      "type": "object"
-    },
-    "FlowField": {
-      "additionalProperties": false,
-      "description": "Where one field a decision tests may come from.",
-      "properties": {
-        "notes": {
-          "items": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "code": "#/$defs/CodeSegment",
-                  "text": "#/$defs/TextSegment"
-                },
-                "propertyName": "kind"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/TextSegment"
-                },
-                {
-                  "$ref": "#/$defs/CodeSegment"
-                }
-              ]
-            },
-            "type": "array"
-          },
-          "title": "Notes",
-          "type": "array"
-        },
-        "origins": {
-          "items": {
-            "$ref": "#/$defs/FlowOrigin"
-          },
-          "title": "Origins",
-          "type": "array"
-        },
-        "originsHidden": {
-          "title": "Originshidden",
-          "type": "integer"
-        },
-        "path": {
-          "title": "Path",
-          "type": "string"
-        },
-        "summary": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Summary",
-          "type": "array"
-        }
-      },
-      "required": [
-        "path",
-        "summary",
-        "origins",
-        "originsHidden",
-        "notes"
-      ],
-      "title": "FlowField",
-      "type": "object"
-    },
-    "FlowOrigin": {
-      "additionalProperties": false,
-      "description": "One way a decision field may have got its value, as a chip: what, how sure, why.",
-      "properties": {
-        "assumptions": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Assumptions"
-        },
-        "basis": {
-          "enum": [
-            "flow-xml",
-            "is-rule",
-            "callee-signature",
-            "service-signature",
-            "caller-pipeline",
-            "limit"
-          ],
-          "title": "Basis",
-          "type": "string"
-        },
-        "certainty": {
-          "enum": [
-            "observed",
-            "derived",
-            "possible",
-            "unknown"
-          ],
-          "title": "Certainty",
-          "type": "string"
-        },
-        "copied": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Copied"
-        },
-        "depth": {
-          "default": 0,
-          "title": "Depth",
-          "type": "integer"
-        },
-        "evidence": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SourceRef"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "text": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Text",
-          "type": "array"
-        }
-      },
-      "required": [
-        "text",
-        "certainty",
-        "basis",
-        "assumptions",
-        "evidence",
-        "depth",
-        "copied"
-      ],
-      "title": "FlowOrigin",
-      "type": "object"
-    },
     "FlowRef": {
       "additionalProperties": false,
       "properties": {
@@ -1383,184 +1086,46 @@
       "title": "FlowRef",
       "type": "object"
     },
-    "FlowScenarioRow": {
+    "FlowSource": {
       "additionalProperties": false,
+      "description": "A field some decision tests, and where its value may come from.",
       "properties": {
-        "assumptions": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Assumptions"
-        },
-        "calls": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Calls",
-          "type": "array"
-        },
-        "conditions": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Conditions",
-          "type": "array"
-        },
-        "dependsOn": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Dependson",
-          "type": "array"
-        },
-        "ends": {
-          "items": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/$defs/CodeSegment",
-                "text": "#/$defs/TextSegment"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextSegment"
-              },
-              {
-                "$ref": "#/$defs/CodeSegment"
-              }
-            ]
-          },
-          "title": "Ends",
-          "type": "array"
-        },
-        "feasibility": {
-          "enum": [
-            "possible",
-            "conditional",
-            "unresolved"
-          ],
-          "title": "Feasibility",
+        "path": {
+          "title": "Path",
           "type": "string"
         },
-        "id": {
-          "title": "Id",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "conditions",
-        "calls",
-        "ends",
-        "dependsOn",
-        "feasibility",
-        "assumptions"
-      ],
-      "title": "FlowScenarioRow",
-      "type": "object"
-    },
-    "FlowScenarioTable": {
-      "additionalProperties": false,
-      "properties": {
-        "decisions": {
+        "text": {
           "items": {
-            "type": "string"
-          },
-          "title": "Decisions",
-          "type": "array"
-        },
-        "notes": {
-          "items": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "code": "#/$defs/CodeSegment",
-                  "text": "#/$defs/TextSegment"
-                },
-                "propertyName": "kind"
+            "discriminator": {
+              "mapping": {
+                "code": "#/$defs/CodeSegment",
+                "text": "#/$defs/TextSegment"
               },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/TextSegment"
-                },
-                {
-                  "$ref": "#/$defs/CodeSegment"
-                }
-              ]
+              "propertyName": "kind"
             },
-            "type": "array"
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TextSegment"
+              },
+              {
+                "$ref": "#/$defs/CodeSegment"
+              }
+            ]
           },
-          "title": "Notes",
-          "type": "array"
-        },
-        "rows": {
-          "items": {
-            "$ref": "#/$defs/FlowScenarioRow"
-          },
-          "title": "Rows",
+          "title": "Text",
           "type": "array"
         }
       },
       "required": [
-        "decisions",
-        "rows",
-        "notes"
+        "path",
+        "text"
       ],
-      "title": "FlowScenarioTable",
+      "title": "FlowSource",
       "type": "object"
     },
     "FlowStep": {
       "additionalProperties": false,
-      "description": "One step of the FLOW outline.",
+      "description": "One step, with the steps inside it.",
       "properties": {
         "children": {
           "items": {
@@ -1582,7 +1147,8 @@
             "map",
             "call",
             "transformer",
-            "exit"
+            "exit",
+            "none"
           ],
           "title": "Kind",
           "type": "string"
@@ -1591,18 +1157,6 @@
           "default": false,
           "title": "Never",
           "type": "boolean"
-        },
-        "ref": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Ref"
         },
         "targetId": {
           "anyOf": [
@@ -1640,7 +1194,6 @@
       },
       "required": [
         "kind",
-        "ref",
         "text",
         "targetId",
         "never",
@@ -1652,61 +1205,15 @@
     "FlowView": {
       "additionalProperties": false,
       "properties": {
-        "calls": {
-          "items": {
-            "$ref": "#/$defs/FlowCall"
-          },
-          "title": "Calls",
-          "type": "array"
-        },
-        "callsHidden": {
-          "title": "Callshidden",
-          "type": "integer"
-        },
         "contract": {
           "const": "wm-doc-explorer.v1",
           "default": "wm-doc-explorer.v1",
           "title": "Contract",
           "type": "string"
         },
-        "decisions": {
-          "items": {
-            "$ref": "#/$defs/FlowDecision"
-          },
-          "title": "Decisions",
-          "type": "array"
-        },
-        "decisionsHidden": {
-          "title": "Decisionshidden",
-          "type": "integer"
-        },
-        "exits": {
-          "items": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "code": "#/$defs/CodeSegment",
-                  "text": "#/$defs/TextSegment"
-                },
-                "propertyName": "kind"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/TextSegment"
-                },
-                {
-                  "$ref": "#/$defs/CodeSegment"
-                }
-              ]
-            },
-            "type": "array"
-          },
-          "title": "Exits",
-          "type": "array"
-        },
-        "exitsHidden": {
-          "title": "Exitshidden",
-          "type": "integer"
+        "intro": {
+          "title": "Intro",
+          "type": "string"
         },
         "limits": {
           "items": {
@@ -1732,96 +1239,46 @@
           "title": "Limits",
           "type": "array"
         },
-        "neverRun": {
-          "items": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "code": "#/$defs/CodeSegment",
-                  "text": "#/$defs/TextSegment"
-                },
-                "propertyName": "kind"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/TextSegment"
-                },
-                {
-                  "$ref": "#/$defs/CodeSegment"
-                }
-              ]
-            },
-            "type": "array"
-          },
-          "title": "Neverrun",
-          "type": "array"
-        },
-        "neverRunHidden": {
-          "title": "Neverrunhidden",
-          "type": "integer"
-        },
-        "outline": {
-          "items": {
-            "$ref": "#/$defs/FlowStep"
-          },
-          "title": "Outline",
-          "type": "array"
-        },
-        "outlineHidden": {
-          "title": "Outlinehidden",
-          "type": "integer"
-        },
-        "scenarioNotes": {
-          "items": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "code": "#/$defs/CodeSegment",
-                  "text": "#/$defs/TextSegment"
-                },
-                "propertyName": "kind"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/TextSegment"
-                },
-                {
-                  "$ref": "#/$defs/CodeSegment"
-                }
-              ]
-            },
-            "type": "array"
-          },
-          "title": "Scenarionotes",
-          "type": "array"
-        },
-        "scenarios": {
-          "items": {
-            "$ref": "#/$defs/FlowScenarioTable"
-          },
-          "title": "Scenarios",
-          "type": "array"
-        },
         "serviceId": {
           "title": "Serviceid",
           "type": "string"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/FlowSource"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "sourcesHidden": {
+          "title": "Sourceshidden",
+          "type": "integer"
+        },
+        "sourcesIntro": {
+          "title": "Sourcesintro",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/FlowStep"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "stepsHidden": {
+          "title": "Stepshidden",
+          "type": "integer"
         }
       },
       "required": [
         "contract",
         "serviceId",
-        "outline",
-        "outlineHidden",
-        "decisions",
-        "decisionsHidden",
-        "calls",
-        "callsHidden",
-        "exits",
-        "exitsHidden",
-        "neverRun",
-        "neverRunHidden",
-        "scenarios",
-        "scenarioNotes",
+        "intro",
+        "steps",
+        "stepsHidden",
+        "sourcesIntro",
+        "sources",
+        "sourcesHidden",
         "limits"
       ],
       "title": "FlowView",
@@ -2883,6 +2340,66 @@
       "title": "PathStep",
       "type": "object"
     },
+    "SearchEntry": {
+      "additionalProperties": false,
+      "description": "A trigger or exposed service, with what it listens to or how it is exposed.",
+      "properties": {
+        "description": {
+          "enum": [
+            "approved",
+            "stale",
+            "draft",
+            "edited",
+            "none"
+          ],
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "package": {
+          "title": "Package",
+          "type": "string"
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Purpose"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "package",
+        "kind",
+        "label",
+        "description",
+        "purpose"
+      ],
+      "title": "SearchEntry",
+      "type": "object"
+    },
     "SearchIndex": {
       "additionalProperties": false,
       "properties": {
@@ -2891,6 +2408,13 @@
           "default": "wm-doc-explorer.v1",
           "title": "Contract",
           "type": "string"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/SearchEntry"
+          },
+          "title": "Entries",
+          "type": "array"
         },
         "packages": {
           "items": {
@@ -2918,7 +2442,8 @@
         "contract",
         "services",
         "packages",
-        "tables"
+        "tables",
+        "entries"
       ],
       "title": "SearchIndex",
       "type": "object"

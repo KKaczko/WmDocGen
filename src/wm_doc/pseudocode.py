@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -66,6 +67,7 @@ CalleeOutputs = Callable[[str], str | None]
 CalleeAdapters = Callable[[str], FlowService | None]
 INPUT_MAP_MODES = {"INPUT", "INVOKEINPUT"}
 MAX_RETURNED_FIELDS = 8
+SQL_SHOWN_BEFORE = "SQL: as shown under the first call of this service"
 
 
 @dataclass(frozen=True)
@@ -129,15 +131,7 @@ def render_pseudocode(
     this call feeds each bind parameter and substitution, and under the first call its SQL
     (`detail` caps it).
     """
-    comments = comments if detail.include_comments and comments else {}
-    lines = [f"service {service.identity.full_name}  [{service.service_type.value}]"]
-    description = _text(service.description)
-    if description:
-        lines.append(f"developer description: {_one_line(description, 400)}")
-    if service.signature_origin is SignatureOrigin.SPECIFICATION:
-        lines.append(f"signature: from specification {service.specification}")
-    lines.extend(_signature_lines("inputs", service.signature.inputs))
-    lines.extend(_signature_lines("outputs", service.signature.outputs))
+    lines = service_header(service)
     if facts_text:
         lines.append(facts_text)
     if service.service_type is ServiceType.FLOW and service.flow_tree is not None:
@@ -146,19 +140,17 @@ def render_pseudocode(
                 f"disabled steps left out: {service.disabled_steps} (they never run)"
             )
         lines.append("steps:")
-        renderer = _FlowRenderer(
+        steps = flow_step_lines(
             service,
             callee_note,
-            comments,
-            detail,
-            external_note,
-            callee_outputs,
-            logic,
-            callee_adapters,
+            comments=comments,
+            detail=detail,
+            external_note=external_note,
+            callee_outputs=callee_outputs,
+            logic=logic,
+            callee_adapters=callee_adapters,
         )
-        for child in service.flow_tree.children:
-            renderer.visit(child, 1, None)
-        lines.extend(renderer.lines or ["  (no steps)"])
+        lines.extend([step.text for step in steps] or ["  (no steps)"])
     elif service.service_type is ServiceType.JAVA:
         lines.extend(_java_lines(service, callee_note, external_note))
     elif service.service_type is ServiceType.OPAQUE and service.adapter is not None:
@@ -170,6 +162,65 @@ def render_pseudocode(
             "only the signature and description are known"
         )
     return "\n".join(lines)
+
+
+def service_header(service: FlowService) -> list[str]:
+    """The name, developer description and signature of a service."""
+    lines = [f"service {service.identity.full_name}  [{service.service_type.value}]"]
+    description = _text(service.description)
+    if description:
+        lines.append(f"developer description: {_one_line(description, 400)}")
+    if service.signature_origin is SignatureOrigin.SPECIFICATION:
+        lines.append(f"signature: from specification {service.specification}")
+    lines.extend(_signature_lines("inputs", service.signature.inputs))
+    lines.extend(_signature_lines("outputs", service.signature.outputs))
+    return lines
+
+
+class LineKind(StrEnum):
+    """What a line of the steps is, for splitting a large flow (`flow_parts`)."""
+
+    BLOCK = "block"  # a step with steps inside: BRANCH, a case, LOOP, TRY, SEQUENCE, ...
+    STEP = "step"  # a step of its own: a call, a MAP or an EXIT
+    DETAIL = "detail"  # belongs to the step above it: mappings, returned fields, SQL
+
+
+@dataclass(frozen=True, slots=True)
+class StepLine:
+    text: str  # with its indent
+    depth: int
+    kind: LineKind
+    ref: str | None = None  # the id shown in it (`D1`, `D1.c2`, `C3`, `E1`)
+    target: str | None = None  # a call: the called service
+
+
+def flow_step_lines(
+    service: FlowService,
+    callee_note: CalleeNotes,
+    *,
+    comments: Mapping[str, str] | None = None,
+    detail: PseudocodeDetail = FULL_DETAIL,
+    external_note: CalleeNotes | None = None,
+    callee_outputs: CalleeOutputs | None = None,
+    logic: FlowLogic | None = None,
+    callee_adapters: CalleeAdapters | None = None,
+) -> list[StepLine]:
+    """The steps of a FLOW service as `render_pseudocode` shows them, line by line."""
+    if service.flow_tree is None:
+        return []
+    renderer = _FlowRenderer(
+        service,
+        callee_note,
+        comments if detail.include_comments and comments else {},
+        detail,
+        external_note,
+        callee_outputs,
+        logic,
+        callee_adapters,
+    )
+    for child in service.flow_tree.children:
+        renderer.visit(child, 1, None)
+    return renderer.lines
 
 
 def _adapter_lines(service: FlowService, detail: PseudocodeDetail) -> list[str]:
@@ -398,7 +449,7 @@ def adapter_call_lines(
     if results:
         lines.append("  rows returned in " + ", ".join(results))
     if not first:
-        shown = [] if sql_chars == 0 else ["  SQL: as shown under the first call of this service"]
+        shown = [] if sql_chars == 0 else [f"  {SQL_SHOWN_BEFORE}"]
         return lines + shown
     lines += _condition_lines(config)
     lines += _sql_block(config.sql, sql_chars, "  ", bool(config.variables))
@@ -460,6 +511,10 @@ def load_flow_comments(
     return comments
 
 
+_CALL_STEPS = frozenset({FlowNodeType.INVOKE, FlowNodeType.MAPINVOKE})
+_SINGLE_STEPS = _CALL_STEPS | {FlowNodeType.MAP, FlowNodeType.EXIT}
+
+
 class _FlowRenderer:
     def __init__(
         self,
@@ -489,7 +544,7 @@ class _FlowRenderer:
         self.callee_outputs = callee_outputs
         self.comments = comments
         self.detail = detail
-        self.lines: list[str] = []
+        self.lines: list[StepLine] = []
         self.resolved = {
             dependency.target_service: dependency.resolved
             for dependency in service.unique_dependencies
@@ -509,7 +564,17 @@ class _FlowRenderer:
     def emit(self, depth: int, text: str, node: FlowNode | None = None) -> None:
         comment = self.comments.get(node.source.xml_path or "") if node is not None else None
         suffix = f"  // {comment}" if comment else ""
-        self.lines.append("  " * depth + text + suffix)
+        kind, ref, target = LineKind.DETAIL, None, None
+        if node is not None:
+            kind = LineKind.STEP if node.type in _SINGLE_STEPS else LineKind.BLOCK
+            ref = self.ids.get(node.id)
+            target = node.target if node.type in _CALL_STEPS else None
+        self.lines.append(StepLine("  " * depth + text + suffix, depth, kind, ref, target))
+
+    def emit_case(self, depth: int, text: str, case: FlowNode) -> None:
+        """A case of a BRANCH; its developer comment is not shown."""
+        line = "  " * depth + self.tag(case) + text
+        self.lines.append(StepLine(line, depth, LineKind.BLOCK, self.ids.get(case.id)))
 
     def visit(self, node: FlowNode, depth: int, case_label: str | None) -> None:
         kind = node.type
@@ -595,7 +660,7 @@ class _FlowRenderer:
                 head = f"when {_quote(label)}:"
             else:
                 head = f"when {label}:" if label else "when (no condition):"
-            self.emit(depth + 1, self.tag(case) + head)
+            self.emit_case(depth + 1, head, case)
             before = len(self.lines)
             self._children(case, depth + 2, label)
             if len(self.lines) == before:

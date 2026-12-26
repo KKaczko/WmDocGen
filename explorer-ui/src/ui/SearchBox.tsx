@@ -4,14 +4,16 @@ import { useNavigate } from "react-router";
 
 import { useExplorer } from "../data/explorer-context";
 import type { SearchHit } from "../domain/search";
-import { KIND_LABEL, packagePath, servicePath, tablePath } from "./labels";
+import { KIND_LABEL, entryPath, packagePath, servicePath, tablePath } from "./labels";
+
+const PATHS = { entry: entryPath, package: packagePath, table: tablePath };
 
 function tableMeta(uses: Extract<SearchHit, { type: "table" }>["item"]["uses"]): string {
   const writers = uses.filter((use) => use.access === "write" || use.access === "read-write");
   return `Table · written by ${String(writers.length)} of ${String(uses.length)} adapter services`;
 }
 
-/** Global search: an ARIA combobox over services, packages and tables. `/` focuses it. */
+/** Global search: an ARIA combobox over services, entry points, packages and tables. `/` focuses it. */
 export function SearchBox() {
   const { searcher, servicesByName } = useExplorer();
   const navigate = useNavigate();
@@ -44,7 +46,7 @@ export function SearchBox() {
       const duplicates = (servicesByName.get(hit.item.name) ?? []).length > 1;
       void navigate(servicePath(hit.item.name, duplicates ? hit.item.package : undefined));
     } else {
-      void navigate((hit.type === "table" ? tablePath : packagePath)(hit.item.name));
+      void navigate(PATHS[hit.type](hit.item.name));
     }
   }
 
@@ -106,7 +108,7 @@ export function SearchBox() {
         hidden={!expanded}
       >
         {expanded && hits.length === 0 ? (
-          <div className="search-empty">No service, package or table matches.</div>
+          <div className="search-empty">No service, entry point, package or table matches.</div>
         ) : null}
         {hits.map((hit, index) => (
           <div
@@ -138,7 +140,9 @@ export function SearchBox() {
                 <span className="search-meta">
                   {hit.type === "table"
                     ? tableMeta(hit.item.uses)
-                    : `Package · ${String(hit.item.services)} services`}
+                    : hit.type === "entry"
+                      ? `Entry point · ${hit.item.kind} · ${hit.item.label}`
+                      : `Package · ${String(hit.item.services)} services`}
                 </span>
               </>
             )}

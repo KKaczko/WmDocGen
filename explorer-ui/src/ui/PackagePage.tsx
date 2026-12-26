@@ -13,6 +13,7 @@ import {
   packagePath,
   servicePath,
 } from "./labels";
+import { EntryTable } from "./EntryListPage";
 import { OverviewSection } from "./OverviewSection";
 import { PathChain, RichText } from "./RichText";
 import { SectionHeading } from "./SectionHeading";
@@ -166,11 +167,19 @@ function ServicesSection({
 }
 
 function EntrySection({ detail }: { detail: PackageDetail }) {
+  const { search } = useExplorer();
+  const entries = search.entries.filter((item) => item.package === detail.name);
   return (
     <section className="section" aria-labelledby="package-entry-title">
       <SectionHeading id="package-entry-title" source="analysis">
         Entry points
       </SectionHeading>
+      {entries.length > 0 ? (
+        <>
+          <p className="note">What happens when work arrives, per trigger and endpoint.</p>
+          <EntryTable entries={entries} />
+        </>
+      ) : null}
       {detail.entryPoints.length === 0 ? (
         <p className="muted">Nothing outside this package reaches its services.</p>
       ) : (

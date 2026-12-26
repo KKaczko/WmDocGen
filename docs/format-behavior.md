@@ -104,11 +104,14 @@ Observed from current fixtures:
   and a facts block between `<!-- wm-doc:facts:start hash=... -->` and
   `<!-- wm-doc:facts:end -->` that is refreshed on every run; for a file without `facts_basis`
   the marker also carries `next=...`, the current-basis hash `approve --upgrade-basis` copies.
-  Files carry no timestamps and are written only when their content changes.
+  Files carry no timestamps and are written only when their content changes. `written_with`,
+  `generation` and `kept_against` record what a draft was written with; `_rejected.json`
+  (`wm-doc-rejected.v1`) in the same folder lists descriptions whose last answer was refused.
 - Model text is accepted only when every identifier-shaped name in it occurs in the facts sent with
   the prompt and it passes the disclosure scan (no secret-like key/values, authorization values,
   connection strings, absolute paths, Markdown links, raw HTML or raw package code). Raw prompts,
-  raw model responses and provider URLs are not persisted; only validated drafts are cached.
+  raw model responses and provider URLs are not persisted; only validated drafts are cached, and
+  of a refused answer only the kind of problem.
 - Non-service `node.ndf` files (triggers, descriptors, connections, adapter services) are scanned
   without a schema: a string value that exactly equals the full name of an analysed service,
   document type or namespace node is recorded with its key path. No other value is kept.

@@ -1,18 +1,26 @@
-import type { SearchIndex, SearchPackage, SearchService, SearchTable } from "../contract";
+import type {
+  SearchEntry,
+  SearchIndex,
+  SearchPackage,
+  SearchService,
+  SearchTable,
+} from "../contract";
 
 /**
- * Ranked search over service, package and table names, namespaces and purpose lines.
+ * Ranked search over service, entry point, package and table names, namespaces and purpose lines.
  *
  * Every query word must match. A word scores by how it matches, best first: the whole
  * name, the service's short name, a name prefix, the start of a namespace segment or of a
  * camelCase word, anywhere in the name, the package name, the start of a word in the purpose
  * line. Ties go to the shorter name, then alphabetical order, so results are deterministic.
- * Services come first, then tables, then packages; a table named exactly as the query comes
- * before services that only contain it.
+ * Services come first, then entry points (also found by their queue or path), tables and
+ * packages; an entry point or table named exactly as the query comes before services that only
+ * contain it.
  */
 
 export type SearchHit =
   | { readonly type: "service"; readonly score: number; readonly item: SearchService }
+  | { readonly type: "entry"; readonly score: number; readonly item: SearchEntry }
   | { readonly type: "package"; readonly score: number; readonly item: SearchPackage }
   | { readonly type: "table"; readonly score: number; readonly item: SearchTable };
 
@@ -30,7 +38,7 @@ interface Entry {
 export interface Searcher {
   query(
     text: string,
-    limits?: { services?: number; packages?: number; tables?: number },
+    limits?: { services?: number; entries?: number; packages?: number; tables?: number },
   ): SearchHit[];
 }
 
@@ -115,6 +123,15 @@ export function createSearcher(index: SearchIndex): Searcher {
         purposeWords: purposeWords(item.purpose),
       };
     }),
+    ...index.entries.map((item) => ({
+      hit: { type: "entry" as const, item },
+      id: item.id,
+      name: item.name.toLowerCase(),
+      shortName: item.name.slice(item.name.lastIndexOf(":") + 1).toLowerCase(),
+      words: [...nameWords(item.name), ...nameWords(item.label)],
+      packageName: item.package.toLowerCase(),
+      purposeWords: purposeWords(item.purpose),
+    })),
     ...index.packages.map((item) => ({
       hit: { type: "package" as const, item },
       id: item.id,
@@ -139,7 +156,12 @@ export function createSearcher(index: SearchIndex): Searcher {
     query(text, limits = {}) {
       const words = text.toLowerCase().split(/\s+/).filter(Boolean);
       if (words.length === 0) return [];
-      const found = { service: [] as Match[], package: [] as Match[], table: [] as Match[] };
+      const found = {
+        service: [] as Match[],
+        entry: [] as Match[],
+        package: [] as Match[],
+        table: [] as Match[],
+      };
       for (const entry of entries) {
         let total = 0;
         for (const word of words) {
@@ -154,13 +176,16 @@ export function createSearcher(index: SearchIndex): Searcher {
         found[entry.hit.type].push({ entry, score: total });
       }
       const services = top(found.service, limits.services ?? 20);
-      const tables = top(found.table, limits.tables ?? 6);
+      const others = [
+        ...top(found.entry, limits.entries ?? 6),
+        ...top(found.table, limits.tables ?? 6),
+      ];
       const exact = EXACT * words.length;
-      const named = (services[0]?.score ?? 0) < exact ? tables.filter((t) => t.score >= exact) : [];
+      const named = (services[0]?.score ?? 0) < exact ? others.filter((t) => t.score >= exact) : [];
       return [
         ...named,
         ...services,
-        ...tables.filter((hit) => !named.includes(hit)),
+        ...others.filter((hit) => !named.includes(hit)),
         ...top(found.package, limits.packages ?? 6),
       ];
     },

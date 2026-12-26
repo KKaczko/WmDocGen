@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -56,6 +56,9 @@ PURPOSE_HEADING = "## Purpose"
 # Overview files use the same format; their `service` front-matter value is one of these.
 PACKAGE_OVERVIEW_PREFIX = "package:"
 SERVER_OVERVIEW = "server"
+# Entry-point files (one per trigger or exposed service): `entry:<full name>`.
+ENTRY_PREFIX = "entry:"
+ENTRY_FOLDER = "_entrypoints"
 MAX_DESIGNER_COMMENT_CHARS = 600
 HASH_LENGTH = 16
 # Front-matter key of a draft kept with `describe --keep-unverified`: the names the model
@@ -81,9 +84,20 @@ class DocState(StrEnum):
 
     MISSING = "missing"
     DRAFT = "draft"
+    DRAFT_STALE = "draft, facts changed"  # the next `describe` writes it again
     EDITED = "edited"  # a draft whose narrative was changed by hand
+    EDITED_STALE = "edited, facts changed"
     APPROVED = "approved"
     STALE = "approved, facts changed"
+
+
+@dataclass(frozen=True)
+class NarrativePart:
+    """One part of the detailed flow of a large service (see `describe_parts`)."""
+
+    heading: str
+    summary: str
+    steps: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -99,12 +113,18 @@ class Narrative:
     # The whole flow in order: each call, its system, its inputs and their origin, and
     # what it returns to later steps. Empty for adapter and other opaque services.
     detailed_steps: tuple[str, ...] = ()
+    # Instead of `detailed_steps`: the flow of a large service, in parts.
+    parts: tuple[NarrativePart, ...] = ()
 
     def markdown(self) -> str:
-        steps = "\n".join(f"{index}. {step}" for index, step in enumerate(self.steps, 1))
-        detailed = "\n".join(
-            f"{index}. {step}" for index, step in enumerate(self.detailed_steps, 1)
-        )
+        steps = _numbered(self.steps)
+        detailed = _numbered(self.detailed_steps)
+        if self.parts:
+            blocks: list[str] = []
+            for number, part in enumerate(self.parts, 1):
+                heading = f": {part.heading}" if part.heading else ""
+                blocks += [f"### Part {number}{heading}", part.summary, _numbered(part.steps)]
+            detailed = "\n\n".join(block for block in blocks if block)
         return (
             f"{PURPOSE_HEADING}\n\n{self.purpose}\n\n"
             f"## Usage\n\n{self.usage}\n\n"
@@ -114,6 +134,10 @@ class Narrative:
             + f"## Error handling\n\n{self.error_handling}\n\n"
             f"{COMMENT_HEADING}\n\n```text\n{self.designer_comment}\n```\n"
         )
+
+
+def _numbered(items: Iterable[str]) -> str:
+    return "\n".join(f"{index}. {item}" for index, item in enumerate(items, 1))
 
 
 @dataclass
@@ -160,11 +184,25 @@ class ServiceDoc:
         """True when the narrative belongs to a person and must not be regenerated."""
         return self.status is DocStatus.APPROVED or self.edited
 
+    @property
+    def in_parts(self) -> bool:
+        """True for the description of a large service, whose detailed flow is in parts."""
+        return "\n### Part 1" in self.narrative
+
+    @property
+    def tool_parts(self) -> int:
+        """Parts of a large service the tool wrote, because the model's answer was refused."""
+        return self.narrative.count(TOOL_SUMMARY)
+
     def state(self, facts_hash: str | None = None) -> DocState:
         current = facts_hash or self.current_facts_hash
+        changed = bool(current) and current != self.facts_hash
         if self.status is DocStatus.APPROVED:
-            return DocState.STALE if current and current != self.facts_hash else DocState.APPROVED
-        return DocState.EDITED if self.edited else DocState.DRAFT
+            return DocState.STALE if changed else DocState.APPROVED
+        changed = changed and bool(self.facts_hash)  # a file written by hand may have none
+        if self.edited:
+            return DocState.EDITED_STALE if changed else DocState.EDITED
+        return DocState.DRAFT_STALE if changed else DocState.DRAFT
 
     def purpose_line(self) -> str | None:
         """First sentence of the Purpose section, used as context for callers' prompts."""
@@ -196,6 +234,8 @@ class ServiceDoc:
             title = f"Package {self.service.removeprefix(PACKAGE_OVERVIEW_PREFIX)}"
         elif self.service == SERVER_OVERVIEW:
             title = "Server overview"
+        elif self.service.startswith(ENTRY_PREFIX):
+            title = f"Entry point {self.service.removeprefix(ENTRY_PREFIX)}"
         else:
             title = self.service.rsplit(":", 1)[-1]
         upgrade = f" next={self.next_facts_hash}" if self.next_facts_hash else ""
@@ -210,10 +250,20 @@ class ServiceDoc:
         )
         flow = self.unverified_flow
         if flow:
+            subject = (
+                "**Unverified text:** the text"
+                if self.service.startswith(ENTRY_PREFIX)
+                else "**Unverified flow:** the detailed flow"
+            )
             notice += (
-                "> **Unverified flow:** the detailed flow does not match the facts: "
+                f"> {subject} does not match the facts: "
                 + "; ".join(flow)
                 + ". Check it before approving.\n\n"
+            )
+        if self.state() in (DocState.DRAFT_STALE, DocState.EDITED_STALE):
+            notice += (
+                "> **Older than the facts:** the facts below changed after this text was "
+                "written. Where they differ, the facts are right.\n\n"
             )
         return (
             f"---\n{header}\n---\n# {title}\n\n`{self.service}`\n\n"
@@ -222,6 +272,18 @@ class ServiceDoc:
             f"{NOTES_HEADING}\n\n{self.notes.strip() or NOTES_PLACEHOLDER}\n\n"
             f"{start}\n{self.facts_markdown.strip()}\n{FACTS_END}\n"
         )
+
+
+# How drafts written before the ids were left out name the BRANCH of a detailed-flow item:
+# `3. When `/status` is `NEW` (D1): ...`. The tool wrote that part, never the model.
+_FLOW_ID_RE = re.compile(
+    r"^(\d+\. (?:When|At the BRANCH) .*?) \(D\d+\): ", re.MULTILINE
+)
+
+
+def without_flow_ids(narrative: str) -> str:
+    """The narrative without the decision ids an earlier version wrote into the detailed flow."""
+    return _FLOW_ID_RE.sub(r"\1: ", narrative)
 
 
 def text_hash(narrative: str) -> str:
@@ -244,6 +306,12 @@ def overview_doc_path(docs_dir: Path, package: str | None) -> Path:
     if package is None:
         return docs_dir / "_server.md"
     return docs_dir / _safe(package) / "_package.md"
+
+
+def entry_doc_path(docs_dir: Path, package: str, name: str) -> Path:
+    """`<Package>/_entrypoints/<namespace folders>/<name>.md` for an entry point."""
+    folder = docs_dir / _safe(package) / ENTRY_FOLDER
+    return folder / doc_path(docs_dir, package, name).relative_to(docs_dir / _safe(package))
 
 
 def is_overview(service: str) -> bool:
@@ -362,6 +430,19 @@ def load_service_docs(docs_dir: Path, services: Iterable[FlowService]) -> dict[s
         if doc is not None:
             docs[name] = doc
     return docs
+
+
+# The summary of a part of a large flow that the tool wrote itself.
+TOOL_SUMMARY = (
+    "Written by wm-doc from the FLOW, because the model's text for this part did not pass the "
+    "checks."
+)
+
+
+def compare_with_facts(docs: Mapping[str, ServiceDoc], hashes: Mapping[str, str]) -> None:
+    """Let `state()` of loaded files see facts that changed since the files were written."""
+    for name, doc in docs.items():
+        doc.current_facts_hash = hashes.get(name, doc.current_facts_hash)
 
 
 def iter_docs(docs_dir: Path) -> list[tuple[Path, ServiceDoc]]:

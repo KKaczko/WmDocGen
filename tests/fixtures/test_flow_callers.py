@@ -299,7 +299,7 @@ def test_analyze_writes_what_callers_pass_on_the_service_page(tmp_path: Path) ->
     output = tmp_path / "out"
 
     result = CliRunner().invoke(
-        app, ["analyze", str(tmp_path / "packages"), "--output", str(output)]
+        app, ["analyze", str(tmp_path / "packages"), "--output", str(output), "--verbose"]
     )
 
     assert result.exit_code == 0, result.output

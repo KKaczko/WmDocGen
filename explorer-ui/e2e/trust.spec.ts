@@ -46,7 +46,7 @@ test("stale, draft, edited and unverified descriptions say so", async ({ page })
       .getByRole("region", { name: "What it does" })
       .getByText("AI-written and approved, but the facts changed since"),
   ).toBeVisible();
-  await expect(page.getByText(/facts of this service changed after/)).toBeVisible();
+  await expect(page.getByText(/facts changed after the description/)).toBeVisible();
 
   await open(page, "orders.api:validateOrder");
   await expect(page.getByText("AI draft, not reviewed").first()).toBeVisible();

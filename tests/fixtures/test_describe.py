@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -347,8 +348,10 @@ def test_keep_unverified_writes_a_marked_draft(samples: AnalysisResult, tmp_path
     assert doc.purpose_line() == f"Handles the work of `{READ_CONFIG}`."
     assert "unverified names" in doc_badge(doc)
 
-    # Not cached: the next run asks the model again instead of keeping the draft.
+    # The same question is not asked again, unless the user wants it.
     describe_services(samples, [READ_CONFIG], provider, options)
+    assert len(provider.requests) == 2
+    describe_services(samples, [READ_CONFIG], provider, replace(options, refresh=True))
     assert len(provider.requests) == 4
 
     approve_docs(tmp_path / "service-docs", services=[READ_CONFIG])
@@ -379,7 +382,9 @@ def test_verified_answer_replaces_an_unverified_draft(
     options = _options(tmp_path, keep_unverified=True)
     describe_services(samples, [READ_CONFIG], FakeProvider(_invents), options)
 
-    results, _ = describe_services(samples, [READ_CONFIG], FakeProvider(), options)
+    results, _ = describe_services(
+        samples, [READ_CONFIG], FakeProvider(), replace(options, model="stronger-model")
+    )
 
     assert results[0].outcome is DescribeOutcome.GENERATED
     text = _doc_file(tmp_path, READ_CONFIG).read_text(encoding="utf-8")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from wm_doc.analysis_cache import analyze_cached
@@ -69,6 +70,19 @@ def test_different_configuration_is_not_reused(tmp_path: Path) -> None:
 
     assert not reused
     assert [package.name for package in analysis.packages] == ["PGP"]
+
+
+def test_updated_wm_doc_analyses_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _copy_samples(tmp_path)
+    cache = tmp_path / "cache"
+    analyze_cached(root, load_config(None), cache_dir=cache)
+    monkeypatch.setattr("wm_doc.analysis_cache.code_fingerprint", lambda *_: "another version")
+
+    _, first = analyze_cached(root, load_config(None), cache_dir=cache)
+    _, second = analyze_cached(root, load_config(None), cache_dir=cache)
+
+    assert (first, second) == (False, True)
+    assert len(list(cache.glob("*.jsonl.gz"))) == 1
 
 
 def test_damaged_cache_entry_is_rebuilt(tmp_path: Path) -> None:
