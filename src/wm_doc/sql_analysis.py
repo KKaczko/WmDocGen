@@ -23,8 +23,9 @@ the reading says so instead of leaving a table out silently.
 
 Only identifiers and structure are kept; literal values never leave the tokenizer. The one
 exception is `fixed_conditions`, which callers use on SQL text they are allowed to show and
-never store. Anything not understood becomes a note, and a note that may hide part of the
-statement makes the status `partial`. The original SQL text is kept by the caller exactly as
+never store. `sql_secret_label` says whether a text may be shown: it judges the values written
+in it, not the names. Anything not understood becomes a note, and a note that may hide part of
+the statement makes the status `partial`. The original SQL text is kept by the caller exactly as
 configured.
 
 Bump `SQL_ANALYSIS_VERSION` with every change of what is read: the analysis cache keeps the
@@ -38,8 +39,14 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from wm_doc.ir import SqlAnalysis, SqlBind, SqlObject, SqlPlaceholder
+from wm_doc.secret_guard import (
+    credential_label,
+    is_secret_name,
+    is_secret_text,
+    secret_value_label,
+)
 
-SQL_ANALYSIS_VERSION = 2
+SQL_ANALYSIS_VERSION = 3
 
 MAX_SQL_CHARS = 200_000
 MAX_FIXED_CONDITIONS = 30
@@ -124,6 +131,11 @@ _KEYWORDS = _words(
 )
 # A value right after one of these is a whole operand, not the end of an expression.
 _OPERAND_STARTS = _words("WHERE AND OR ON NOT HAVING WHEN LIKE BETWEEN")
+# Words written as an operator between two operands, and words a single value may follow.
+_OPERATOR_WORDS = _words(
+    "LIKE ILIKE RLIKE REGEXP GLOB MATCH SIMILAR BETWEEN IN IS NOT ESCAPE COLLATE"
+)
+_VALUE_STARTS = _words("FROM TO WHERE AND OR ON WHEN THEN ELSE")
 # Clauses whose literal values are no conditions.
 _NOT_CONDITIONS = {"SELECT", "ORDER BY", "GROUP BY", "OFFSET", "FETCH", "LIMIT"}
 _PSEUDO_TABLES = {"DUAL"}
@@ -157,6 +169,7 @@ class Tokens:
     tokens: list[Token]  # without comments and blanks
     notes: list[str]  # what is not closed
     in_comments: list[str]  # substitutions inside comments
+    comments: list[tuple[int, int]]  # where the comments stand
 
 
 def tokenize(sql: str) -> Tokens:
@@ -164,6 +177,7 @@ def tokenize(sql: str) -> Tokens:
     tokens: list[Token] = []
     notes: list[str] = []
     in_comments: list[str] = []
+    comments: list[tuple[int, int]] = []
     index = 0
     length = len(sql)
 
@@ -179,6 +193,7 @@ def tokenize(sql: str) -> Tokens:
             end = sql.find("\n", index)
             end = length if end < 0 else end + 1
             in_comments += _names_in(sql, index, end)
+            comments.append((index, end))
             index = end
         elif sql.startswith("/*", index):
             end = sql.find("*/", index + 2)
@@ -188,6 +203,7 @@ def tokenize(sql: str) -> Tokens:
             else:
                 end += 2
             in_comments += _names_in(sql, index, end)
+            comments.append((index, end))
             index = end
         elif char == "'" or (char in "nNqQ" and _quote_prefix(sql, index) is not None):
             string_end = _string_end(sql, index)
@@ -228,7 +244,7 @@ def tokenize(sql: str) -> Tokens:
                 index = add(OP, two, index + 2)
             else:
                 index = add(OP, char, index + 1)
-    return Tokens(tokens, notes, in_comments)
+    return Tokens(tokens, notes, in_comments, comments)
 
 
 def _substitution_at(sql: str, index: int) -> re.Match[str] | None:
@@ -382,6 +398,10 @@ class _State:
     set_operations: list[str] = field(default_factory=list)
     for_update: bool = False
     insert_columns: list[str] = field(default_factory=list)
+    column_list: set[int] = field(default_factory=set)  # the tokens of INSERT column lists
+    # `"..."` is a name, but MySQL and SQL Server may write a text that way (`sql_secret_label`).
+    quoted_names: bool = False  # one of them is certainly a name, so all are
+    quoted_values: dict[int, Parts | None] = field(default_factory=dict)  # and the column met
 
     def note(self, text: str, partial: bool = _PARTIAL) -> None:
         if (text, partial) not in self.notes:
@@ -744,6 +764,8 @@ def _scan(state: _State) -> None:
         elif token.kind in {STRING, NUMBER}:
             if not token.names:
                 _literal(state, index, levels)
+        elif token.kind == QUOTED:
+            _quoted(state, index, level)
         elif token.kind == WORD:
             word = token.upper
             if word == "ROWNUM":
@@ -950,9 +972,11 @@ def _columns(state: _State, index: int) -> list[str]:
     columns: list[str] = []
     position = index + 1
     while position < len(state.tokens) and not state.punct(position, ")"):
-        if state.tokens[position].kind in _NAME_KINDS:
-            columns.append(_part(state.tokens[position]))
-        position += 1
+        parts, after = _chain(state.tokens, position)
+        if parts:  # `T.STATUS` is one column
+            columns.append(parts[-1])
+            state.column_list.update(range(position, after))
+        position = max(after, position + 1)
     return columns
 
 
@@ -1195,6 +1219,47 @@ def _literal(state: _State, index: int, levels: list[_Level]) -> None:
         state.literals.append(_Literal(column, operator, first, index))
 
 
+def _quoted(state: _State, index: int, level: _Level) -> None:
+    """Note a `"..."` that stands where a value may, with the column it meets."""
+    if index in state.claimed or state.punct(index - 1, ".") or state.punct(index + 1, "."):
+        state.quoted_names = True
+        return
+    if index in state.column_list:
+        return
+    column, _ = _meets(state, index, index, level)
+    if column is None and level.query and level.clause == "SELECT":
+        column = _select_target(state, index, level)
+    if column is not None or _is_operand(state, index, level):
+        state.quoted_values[index] = column
+
+
+def _select_target(state: _State, index: int, level: _Level) -> Parts | None:
+    """The alias of the SELECT item at `index`, or the INSERT column it is written to."""
+    if state.upper(index + 1) == "AS":
+        return tuple(_chain(state.tokens, index + 2)[0]) or None
+    if state.current == "INSERT" and level.item < len(state.insert_columns):
+        return (state.insert_columns[level.item],)
+    return None
+
+
+def _is_operand(state: _State, index: int, level: _Level) -> bool:
+    """Whether the `"..."` at `index` stands where SQL has values as often as columns."""
+    tokens = state.tokens
+    after = tokens[index + 1] if index + 1 < len(tokens) else None
+    if after is not None and after.is_op(_COMPARISONS):  # `"x" = ?` is a column
+        return index + 2 < len(tokens) and (
+            tokens[index + 2].kind in _NAME_KINDS - {PLACEHOLDER} or tokens[index + 2].is_punct("(")
+        )
+    before = tokens[index - 1] if index else None
+    if before is None or (after is not None and after.upper in _OPERATOR_WORDS):
+        return False
+    return (
+        before.kind == OP
+        or before.upper in _OPERATOR_WORDS | _VALUE_STARTS
+        or (not level.query and (before.is_punct("(") or before.is_punct(",")))
+    )
+
+
 def _null_test(state: _State, index: int, levels: list[_Level]) -> None:
     negated = state.upper(index - 1) == "NOT"
     if state.upper(index - (2 if negated else 1)) != "IS":
@@ -1282,3 +1347,139 @@ def _short(text: str) -> str:
     if len(flat) <= MAX_FIXED_VALUE_CHARS:
         return flat
     return flat[: MAX_FIXED_VALUE_CHARS - 3] + "..."
+
+
+# --- secret values --------------------------------------------------------------------------
+
+SECRET_SQL = "secret-like value in SQL"
+# `[name]` (SQL Server) and `` `name` `` (MySQL).
+_BRACKETED_RE = re.compile(r"\[([^\W\d][\w $#]{0,127})\]|`([^`\n]{1,128})`")
+_OPERATOR_CHARS = frozenset("=<>+-*/%|&^~!@:")
+_CONDITION_ENDS = _NOT_TABLES | {"ELSE", "CASE"}
+# What a literal may hold without holding a value: substitutions, wildcards and blanks.
+_NO_VALUE_RE = re.compile(r"(?:\$\{[^}\n]{1,256}\}|[%_\s])*")
+
+
+def sql_secret_label(sql: str) -> str | None:
+    """Name what makes an SQL text secret, or None when it may be shown.
+
+    The values decide, not the names: `SESSION_ID = ?` gives nothing away, `PASSWORD = 'x'` does.
+    A text is withheld when it holds the shape of a credential, when a value is compared with or
+    written to a column with a secret name, when a text that belongs to no known column stands in
+    SQL that names a secret, and when a comment or literal holds a secret itself. SQL that is not
+    read reliably is judged as any other free text: naming a secret is enough.
+    """
+    if not sql.strip():
+        return None
+    label = credential_label(sql)
+    if label is not None:
+        return label
+    # The names without their brackets, every character still in its place.
+    readable = _BRACKETED_RE.sub(_without_brackets, sql)
+    lexed = tokenize(readable)
+    names_secret = is_secret_text(sql) or any(_is_secret(token) for token in lexed.tokens)
+    unknown = any(
+        token.kind == OP and not _OPERATOR_CHARS.issuperset(token.text) for token in lexed.tokens
+    )
+    if lexed.notes or unknown or len(sql) > MAX_SQL_CHARS:
+        return secret_value_label(sql) or (SECRET_SQL if names_secret else None)
+    texts = [sql[start:end] for start, end in lexed.comments]
+    texts += [_inside(sql, token) for token in lexed.tokens if token.kind in {STRING, QUOTED}]
+    for text in texts:
+        label = secret_value_label(text)
+        if label is not None:
+            return label
+        # SQL that was commented out, or is kept in a literal, with a value of its own.
+        if ("'" in text or '"' in text) and is_secret_text(text):
+            return SECRET_SQL
+    if not names_secret:
+        return None
+    state, _ = _read(readable)
+    if state.statement is None:
+        return SECRET_SQL
+    return SECRET_SQL if _holds_secret_value(sql, state) else None
+
+
+def _without_brackets(match: re.Match[str]) -> str:
+    return f" {(match.group(1) or match.group(2)).replace(' ', '_')} "
+
+
+def _is_secret(token: Token) -> bool:
+    return token.kind in _NAME_KINDS and is_secret_name(token.text)
+
+
+def _inside(sql: str, token: Token) -> str:
+    """The text of a literal or quoted name, without its quotes."""
+    text = sql[token.start : token.end]
+    return text[text.index('"' if token.kind == QUOTED else "'") + 1 : -1]
+
+
+def _holds_secret_value(sql: str, state: _State) -> bool:
+    """Whether a value in SQL that names a secret belongs to the secret, or to nothing known."""
+    columns = {
+        index: literal.column
+        for literal in state.literals
+        if not literal.operator.startswith("IS ")
+        for index in range(literal.first, literal.last + 1)
+    }
+    on_secret = _in_secret_conditions(state)
+    for index, token in enumerate(state.tokens):
+        column = columns.get(index, state.quoted_values.get(index))
+        secret = index in on_secret or (column is not None and is_secret_name(column[-1]))
+        if token.kind == STRING:
+            found = (secret or column is None) and not _NO_VALUE_RE.fullmatch(_inside(sql, token))
+        elif token.kind == NUMBER:
+            found = secret and (column is not None or _is_compared(state.tokens, index))
+        elif index in state.quoted_values:
+            found = secret or (column is None and not state.quoted_names)
+        else:
+            continue
+        if found:
+            return True
+    return False
+
+
+def _is_compared(tokens: list[Token], index: int) -> bool:
+    return any(
+        0 <= beside < len(tokens) and tokens[beside].is_op(_COMPARISONS)
+        for beside in (index - 1, index + 1)
+    )
+
+
+def _in_secret_conditions(state: _State) -> set[int]:
+    """The tokens of every condition that names a secret (`PASSWORD COLLATE x = 'y'`).
+
+    An IN list belongs to the condition before it; other parentheses hold conditions of their own.
+    """
+    conditions: list[list[int]] = [[]]
+    secret: set[int] = set()  # numbers of conditions
+    number = 0
+    in_list = between = False
+    around: list[tuple[int, bool, bool]] = []
+    for index, token in enumerate(state.tokens):
+        ends = token.upper in _CONDITION_ENDS or token.is_punct(";")
+        if token.is_punct("("):
+            around.append((number, in_list, between))
+            in_list = state.upper(index - 1) == "IN"
+            ends = not in_list
+        elif token.is_punct(")") and around:
+            number, in_list, between = around.pop()
+        elif token.is_punct(","):
+            ends = not in_list
+        elif token.upper == "BETWEEN":
+            between = True
+        elif token.upper == "AND" and between:  # before its upper bound
+            ends = between = False
+        if ends:
+            between = False
+            number = len(conditions)
+            conditions.append([])
+        conditions[number].append(index)
+        # `TOKENS.STATUS` names the table, not the column; a `"x"` may be the value itself.
+        if (
+            _is_secret(token)
+            and not state.punct(index + 1, ".")
+            and index not in state.quoted_values
+        ):
+            secret.add(number)
+    return {index for number in secret for index in conditions[number]}

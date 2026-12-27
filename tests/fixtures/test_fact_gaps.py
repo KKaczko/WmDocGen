@@ -9,10 +9,11 @@ import pytest
 from flowxml import FlowPackage, invoke
 
 from wm_doc.describer import coverage_targets
+from wm_doc.disclosure import unsafe_disclosure_label, unsafe_sql_label
 from wm_doc.effects import ServiceFacts, compute_service_facts
 from wm_doc.entrypoints import EntryPointReader
 from wm_doc.idata_binary import BinaryArray, BinaryDocument, encode_idata
-from wm_doc.ir import AnalysisResult
+from wm_doc.ir import AnalysisResult, TextDisclosure
 
 MEM = "com.wm.data.ISMemDataImpl"
 
@@ -138,3 +139,60 @@ def test_a_descriptor_starts_every_service_it_names(tmp_path: Path) -> None:
     )
     facts = _facts(package.analyze())
     assert [name for name in names if not facts[name].entry_points] == []
+
+
+SHOWN = [
+    "SELECT ID, STATUS FROM ORDERS WHERE SESSION_ID = ?",
+    "SELECT ID FROM PAYMENT_TOKENS WHERE STATUS = 'NEW'",
+    "SELECT PASSWORD_EXPIRED FROM USERS WHERE ID = ?",
+    "UPDATE USERS SET AUTHORIZATION_CODE = ? WHERE ID = ?",
+    "SELECT * FROM A JOIN B ON A.SESSION_ID = B.SESSION_ID",
+    "INSERT INTO LOGINS (SESSION_ID, STATUS) VALUES (?, 'NEW')",
+    "SELECT ID FROM SESSIONS WHERE SESSION_ID IS NULL",
+    "SELECT ID FROM T WHERE TOKEN = :token AND KIND = 'A'",
+]
+WITHHELD = [
+    "SELECT ID FROM USERS WHERE PASSWORD = 'hunter2'",
+    "SELECT ID FROM USERS WHERE HASLO = 'hunter2'",
+    'SELECT ID FROM USERS WHERE PASSWORD = "hunter2"',
+    "SELECT ID FROM USERS WHERE 'hunter2' = PASSWORD",
+    "SELECT ID FROM USERS WHERE PASSWORD IN ('hunter2', 'hunter2')",
+    "SELECT ID FROM USERS WHERE U.PASSWORD LIKE 'hunter2%'",
+    "UPDATE USERS SET API_KEY = 'hunter2' WHERE ID = ?",
+    "INSERT INTO USERS (NAME, PASSWORD) VALUES ('a', 'hunter2')",
+    "SELECT DECRYPT(PASSWORD, 'hunter2') FROM USERS",
+    "SELECT ID FROM T WHERE URL = 'https://bob:hunter2@example.com'",
+    "SELECT ID FROM T WHERE X = 'password=hunter2'",
+    "SELECT ID FROM T -- password: hunter2",
+    "ALTER USER BOB IDENTIFIED BY hunter2",
+    "SELECT ID FROM USERS WHERE PASSWORD = 'hunter2",  # not closed: not readable
+]
+
+
+@pytest.mark.parametrize("sql", SHOWN)
+def test_sql_that_only_names_a_secret_is_shown(tmp_path: Path, sql: str) -> None:
+    package = FlowPackage(tmp_path, "Orders")
+    _adapter(tmp_path, "query", sql)
+    [service] = package.analyze().services
+    assert service.adapter is not None and service.adapter.jdbc is not None
+    text = service.adapter.jdbc.sql
+    assert text is not None and text.disclosure is TextDisclosure.INCLUDED and text.value == sql
+    assert unsafe_sql_label(sql) is None  # the Explorer checks the text a second time
+
+
+@pytest.mark.parametrize("sql", WITHHELD)
+def test_sql_that_holds_a_secret_value_stays_withheld(tmp_path: Path, sql: str) -> None:
+    package = FlowPackage(tmp_path, "Orders")
+    _adapter(tmp_path, "query", sql)
+    analysis = package.analyze()
+    [service] = analysis.services
+    assert service.adapter is not None and service.adapter.jdbc is not None
+    text = service.adapter.jdbc.sql
+    assert text is not None and text.disclosure is TextDisclosure.BLOCKED_SECRET
+    assert "hunter2" not in analysis.model_dump_json()
+    assert unsafe_sql_label(sql) is not None
+
+
+def test_a_description_may_name_a_condition_on_a_bind_parameter() -> None:
+    assert unsafe_disclosure_label("Reads the row where `SESSION_ID = ?`.") is None
+    assert unsafe_disclosure_label("Uses `password = hunter2`.") is not None

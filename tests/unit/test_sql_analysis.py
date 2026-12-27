@@ -402,6 +402,14 @@ def test_fixed_conditions_are_read_from_the_text_on_request() -> None:
     ]
 
 
+def test_insert_columns_may_name_their_table() -> None:
+    analysis = analyze_sql(
+        "MERGE INTO ORDERS O USING NEW N ON (O.ID = N.ID) "
+        "WHEN NOT MATCHED THEN INSERT (O.ID, O.STATUS) VALUES (?, ?)"
+    )
+    assert _binds(analysis) == [("ID", "value of", "value"), ("STATUS", "value of", "value")]
+
+
 def test_long_lists_are_read_in_linear_time() -> None:
     values = ", ".join(str(number) for number in range(30_000))
     started = time.perf_counter()

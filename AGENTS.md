@@ -119,6 +119,9 @@ descriptions again".
   Timings are printed to the console only, never written to files.
   For adapter and other opaque services the tool, not the model, writes Main steps and Error
   handling.
+- Facts are complete: only a view shortens, and it always says how much it leaves out
+  (`hidden_effects`, `hidden_entry_points`, `via_text`). No fact is dropped by a depth, a count or
+  a name pattern (`neverImportant` only quietens views).
 - Facts are never inferred from names. Every data-effect row states how it is known. Artifact
   references are exact full-name matches only; no other value from those files is kept.
 - Defaults: literal and free-text disclosure `include`, with the secret guard evaluated first in
@@ -143,7 +146,8 @@ descriptions again".
 
 - Owner decision: for `com.wm.adapter.wmjdbc.services.DynamicSQL` and `CustomSQL` services the
   tool keeps the SQL template (exactly as configured, under the free-text policy with the
-  secret guard first: `JdbcServiceConfig.sql` is a `TextValue`), the DynamicSQL variables
+  secret guard first: `JdbcServiceConfig.sql` is a `TextValue`; the guard judges the values in the
+  SQL, not the names, with `sql_analysis.sql_secret_label`), the DynamicSQL variables
   (`sqlVariables`, `sqlInputFields`, `sqlInputFieldTypes`), the parallel input and output arrays
   (`inputField`/`inputFieldType`/`inputJDBCType`, `outputField`/`outputFieldType`/
   `outputJDBCType`/`resultField`/`resultFieldType`) by position, `sqlFieldType`,
@@ -221,7 +225,8 @@ descriptions again".
 - Explorer (M15 extension, owner decision 2026-11-25): `AdapterInfo.jdbc` (`JdbcInfo`) carries
   the SQL text, the tables, binds, substitutions, results, settings and the findings with their
   kind. The SQL is exported only when the analysis kept it (free-text policy, secret guard
-  first) and passes `TextGuard.sql` (the disclosure scan, line breaks kept); otherwise it is
+  first) and passes `TextGuard.sql` (`unsafe_sql_label`: the disclosure scan with the guard's rules
+  for SQL, line breaks kept); otherwise it is
   withheld and counted. `explorer build --sql exclude` (`Disclosure.sql`) leaves the SQL text
   out, with the values written in it, and keeps the rest. The app renders it as plain text in
   a `<pre>` (no HTML). A decoded adapter service has the analysis level `configuration`, one
@@ -490,7 +495,8 @@ publishing, a backend or database for the explorer.
   `haslo` / `hasło`, or a short part such as `pw`), SQL `IDENTIFIED BY`, free text (secret terms, not short words), diagnostic keys (the
   key must hold the secret: `tokenValue` yes, `passwordPolicy` no) and value shapes (secret
   `key=value`, Authorization/bearer, Basic credentials, JWT, private keys, URL user info),
-  all in linear time. The analysis, the disclosure scan and the diagnostics all use it;
+  all in linear time. A pair whose value is only a parameter (`?`, `:name`, `${name}`) is no
+  secret. The analysis, the disclosure scan and the diagnostics all use it;
   changing it bumps `SECRET_GUARD_STRATEGY_VERSION`, which also invalidates the analysis cache.
 - Never persist raw prompts, raw model responses, provider URLs, auth material, chain-of-thought,
   or invalid model output (except the marked unverified drafts above, kept on request). A

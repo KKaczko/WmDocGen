@@ -112,6 +112,7 @@ from wm_doc.process_analysis import build_process_analysis
 from wm_doc.process_catalog import ParsedProcessCatalog, load_process_catalog
 from wm_doc.references import find_references
 from wm_doc.secret_guard import is_secret_name, is_secret_text, looks_like_secret
+from wm_doc.sql_analysis import sql_secret_label
 from wm_doc.triggers import TRIGGER_NODE_TYPE, read_trigger
 from wm_doc.values import parse_values_file, scalar_value
 from wm_doc.xmlsafe import XmlParseError, XmlSecurityError, parse_xml_file
@@ -700,7 +701,9 @@ def _adapter_service(
     source = _node_value_source(node_path, scan_root, "adapter", "IRTNODE_PROPERTY")
 
     def sql_text(sql: str) -> TextValue | None:
-        return _apply_free_text_policy(sql, "adapter.sql", source, config)
+        # SQL names columns such as SESSION_ID: the values in it decide, not its words.
+        secret = sql_secret_label(sql) is not None
+        return _apply_free_text_policy(sql, "adapter.sql", source, config, secret=secret)
 
     try:
         decoded = decode_adapter_service(blob, sql_text=sql_text)
@@ -3799,12 +3802,15 @@ def _apply_free_text_policy(
     source: SourceReference,
     config: AppConfig,
     *context: str | None,
+    secret: bool | None = None,
 ) -> TextValue | None:
+    """The text as the policy allows it; `secret` when the caller has judged it already."""
     if value is None:
         return None
-    secret = (
-        is_secret_name(role, *context) or is_secret_text(value) or looks_like_secret(value)
-    )
+    if secret is None:
+        secret = (
+            is_secret_name(role, *context) or is_secret_text(value) or looks_like_secret(value)
+        )
     if config.extraction.freeText.mode == ExtractionMode.OMIT:
         return TextValue(
             present=True,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from wm_doc.secret_guard import secret_value_label
+from wm_doc.sql_analysis import sql_secret_label
 
 # A JDBC URL: `jdbc:<driver>:...` (jdbc:oracle:thin:@host, jdbc:mysql://host, jdbc:wm://host).
 # A namespace name such as `orders.jdbc:OrdersConnection` is not one.
@@ -20,9 +21,15 @@ PROMPT_DISCLOSURE_RE = re.compile(
 
 def unsafe_disclosure_label(text: str) -> str | None:
     """Name the first kind of content that must not be published, or None when clean."""
-    secret = secret_value_label(text)
-    if secret is not None:
-        return secret
+    return secret_value_label(text) or _unsafe_content_label(text)
+
+
+def unsafe_sql_label(sql: str) -> str | None:
+    """The same for an SQL text, where a name such as SESSION_ID gives nothing away."""
+    return sql_secret_label(sql) or _unsafe_content_label(sql)
+
+
+def _unsafe_content_label(text: str) -> str | None:
     if JDBC_RE.search(text):
         return "connection string"
     if WINDOWS_ABSOLUTE_RE.search(text) or POSIX_ABSOLUTE_RE.search(text):

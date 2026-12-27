@@ -13,7 +13,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from wm_doc.disclosure import unsafe_disclosure_label
+from wm_doc.disclosure import unsafe_disclosure_label, unsafe_sql_label
 from wm_doc.explorer.contract import CodeSegment, SectionKey, Segment, TextSegment
 
 MAX_TEXT_CHARS = 4_000
@@ -95,7 +95,7 @@ class TextGuard:
     def sql(self, text: str, limit: int = MAX_SQL_CHARS) -> str:
         """An SQL template: line breaks kept, disclosure-scanned, capped; shown as plain text."""
         cleaned = _INVISIBLE_RE.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
-        label = unsafe_disclosure_label(cleaned)
+        label = unsafe_sql_label(cleaned)
         if label is not None:
             self.withheld += 1
             return f"[withheld: {label}]"

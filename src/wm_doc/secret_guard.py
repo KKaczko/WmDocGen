@@ -19,8 +19,12 @@ provider diagnostics are redacted with it. One vocabulary, three rules:
 Values are also checked by shape (`secret_value_label`, `redact_secrets`): a secret-like
 `key=value` pair, an Authorization header or bearer token, HTTP Basic credentials, a JSON Web
 Token, a PEM or PGP private key, a URL with a user name and password, and the password of a SQL
-`IDENTIFIED BY`. Every pattern runs in linear time, so long literals (Base64 payloads) cost
-little. Polish terms (`hasło`) are known too; letters with diacritics are compared without them.
+`IDENTIFIED BY`. A pair whose value is only a parameter (`SESSION_ID = ?`, `:id`, `${id}`) holds
+no secret. Every pattern runs in linear time, so long literals (Base64 payloads) cost little.
+Polish terms (`hasło`) are known too; letters with diacritics are compared without them.
+
+An SQL template names columns such as `SESSION_ID` all the time, so it is judged by the values
+written in it: `sql_analysis.sql_secret_label`.
 
 `personal_data_labels` is not part of the guard: it names personal data a text seems to hold, so
 that a page can say so; nothing is withheld for it.
@@ -33,7 +37,7 @@ import binascii
 import re
 from functools import lru_cache
 
-SECRET_GUARD_STRATEGY_VERSION = "secret-guard.v3"
+SECRET_GUARD_STRATEGY_VERSION = "secret-guard.v4"
 
 # A word part containing one of these is secret-like.
 SECRET_WORDS = (
@@ -267,9 +271,22 @@ def _is_basic_credentials(token: str) -> bool:
     return b":" in decoded and all(32 <= byte < 127 for byte in decoded)
 
 
+# A value that is only a parameter: `?`, `:name` or `${name}`.
+_PARAMETER_RE = re.compile(
+    r"""(?x)
+    (?: \? | :[A-Za-z_][A-Za-z0-9_]* | \$\{[^}\n]{1,256}\} )
+    (?= \.? (?: $ | [\s,;|)}\]`'"] ) )
+    """
+)
+
+
 def _holds_secret(match: re.Match[str]) -> bool:
     """Whether a `key: value` in a text to publish gives a secret value (not a name or step)."""
     key = match.group("key")
+    if _PARAMETER_RE.match(match.string, match.end()) and (
+        "=" in match.group("separator") or match.string[match.end()] != ":"
+    ):
+        return False  # `password::x` is not one
     if match.group("separator") == ":" and "." in key:
         return False  # `folder.subfolder:service`, a service name
     if any(_normal(part) in ACTION_WORDS for part in name_parts(key)):
@@ -287,6 +304,13 @@ def secret_value_label(text: str) -> str | None:
         return None
     if AUTHORIZATION_RE.search(text) or BEARER_RE.search(text):
         return "authorization header or bearer value"
+    return credential_label(text)
+
+
+def credential_label(text: str) -> str | None:
+    """Name a credential known by its own shape, without a secret name beside it, or None."""
+    if not _SHAPE_HINT_RE.search(text):
+        return None
     if (
         JWT_RE.search(text)
         or PEM_RE.search(text)

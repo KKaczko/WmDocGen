@@ -537,6 +537,21 @@ modes, the facts hash of FLOW services with withheld case labels, EXIT labels or
 messages; in `include` mode, only that of services whose EXIT label or failure message looks
 secret-like (now withheld). Their approved descriptions then show "approved, facts changed".
 
+**Facts are complete.** Data effects are kept however deep the call that causes them; a long call
+chain is shortened only where it is shown. A call outside the analysed packages is never left out
+because its name looks like a helper (`log*`, `convert*`, `*utils*`), and a local helper only when
+its own facts show that it touches nothing. The entry points that are not listed are counted, and
+all references of a large descriptor are read. What changes once after the upgrade: the facts of
+the services concerned, so their approved descriptions show "approved, facts changed" and their
+unedited drafts are written again on the next `describe`.
+
+**Secret guard `secret-guard.v4`.** The SQL of an adapter service is judged by the values written
+in it, no longer by the names it uses: `WHERE SESSION_ID = ?` or a table `PAYMENT_TOKENS` is shown,
+`PASSWORD = 'x'` is withheld, and so is a text that cannot be assigned to a column in SQL that
+names a secret. A description may quote a condition on a parameter (`SESSION_ID = ?`). What
+changes once after the upgrade: the analysis cache is rebuilt, SQL that only named a secret
+appears, and the facts of its adapter services and their direct callers change.
+
 **Secret guard `secret-guard.v3`.** The guard now also knows the Polish `haslo` / `hasło` in
 its forms and SQL `IDENTIFIED BY <password>`. Since v2 it knows `pwd`, `passwd`, `apikey`,
 `accesskey`, `authorization` and `bearer` in any spelling, and checks literal values by their
