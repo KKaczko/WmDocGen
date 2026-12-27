@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from flowxml import FlowPackage, invoke
 
 from wm_doc.analysis import analyze_path
 from wm_doc.config import load_config
@@ -345,6 +346,19 @@ def test_explorer_facts_match_the_markdown_service_page(
 
 
 # --- text helpers -------------------------------------------------------------------------
+
+
+def test_the_entry_point_total_counts_the_ones_left_out(tmp_path: Path) -> None:
+    package = FlowPackage(tmp_path, "Orders")
+    package.service("orders.api:hub", "")
+    for number in range(40):
+        package.service(f"orders.top:u{number:02d}", invoke("orders.api:hub"))
+
+    detail = _detail(
+        _build(tmp_path, package.analyze(), tmp_path / "docs"), "orders.api:hub"
+    )
+
+    assert (len(detail["entryPoints"]), detail["entryPointsTotal"]) == (15, 40)
 
 
 def test_narrative_blocks_keep_known_sections_only() -> None:

@@ -18,8 +18,6 @@ from wm_doc.ir import ArtifactReference, ReferenceTargetKind, SourceReference
 from wm_doc.values import parse_values_file
 from wm_doc.xmlsafe import XmlParseError, XmlSecurityError
 
-MAX_REFERENCES_PER_ARTIFACT = 50
-
 
 def iter_string_values(data: Any, path: str = "") -> Iterator[tuple[str, str]]:
     """Yield (key path, value) for every string in parsed Values data."""
@@ -70,8 +68,6 @@ def find_references(
                     source=source,
                 )
             )
-            if len(seen) >= MAX_REFERENCES_PER_ARTIFACT:
-                break
     return sorted(
         references,
         key=lambda item: (

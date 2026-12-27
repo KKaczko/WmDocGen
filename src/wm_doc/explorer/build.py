@@ -358,6 +358,7 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
         )
         signature_budget = _Budget(MAX_SIGNATURE_FIELDS)
         entry_points = list(facts.entry_points) if facts is not None else []
+        hidden_entry_points = facts.hidden_entry_points if facts is not None else 0
         effects = list(facts.effects) if facts is not None else []
         hidden_effects = facts.hidden_effects if facts is not None else 0
         flow = (
@@ -420,7 +421,7 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
                 )
                 for entry in entry_points[:MAX_LIST_ITEMS]
             ],
-            entry_points_total=len(entry_points),
+            entry_points_total=len(entry_points) + hidden_entry_points,
             effects=[_effect(item, refs, guard) for item in effects[:MAX_LIST_ITEMS]],
             effects_hidden=hidden_effects + max(0, len(effects) - MAX_LIST_ITEMS),
             documents=_documents(service, guard),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from wm_doc.analysis import analyze_path
@@ -222,6 +223,60 @@ def test_entry_points_follow_callers_to_the_trigger(tmp_path: Path) -> None:
     assert entry.path == ("orders.api:createOrder", "orders.api:notifyCrm")
     table = render_entry_points_table(facts)
     assert "| `orders.triggers:onOrderRequested` | trigger |" in table
+
+
+def _named_by(root: Path, number: int, *targets: str) -> None:
+    """An artifact whose node.ndf names services: an entry point of each of them."""
+    records = "".join(
+        f'<record><value name="serviceName">{target}</value></record>' for target in targets
+    )
+    _raw_node(
+        root,
+        "orders.triggers",
+        f"t{number:02d}",
+        '<Values version="2.0"><value name="node_type">webMethods/trigger</value>'
+        f'<array name="conditions" type="record" depth="1">{records}</array></Values>',
+    )
+
+
+def test_hidden_entry_points_are_counted_like_the_listed_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # hub <- a cycle of two services <- a chain of 14; 20 services that nothing calls call hub
+    # too, and artifacts name the hub, one service of the cycle and the top of the chain.
+    _flow(tmp_path, "orders.api", "hub", "")
+    _flow(tmp_path, "orders.api", "ring1", _invoke("orders.api:ring2") + _invoke("orders.api:hub"))
+    _flow(tmp_path, "orders.api", "ring2", _invoke("orders.api:ring1"))
+    for level in range(1, 15):
+        below = f"orders.chain:s{level + 1:02d}" if level < 14 else "orders.api:ring2"
+        _flow(tmp_path, "orders.chain", f"s{level:02d}", _invoke(below))
+    for number in range(20):
+        _flow(tmp_path, "orders.top", f"u{number:02d}", _invoke("orders.api:hub"))
+    _named_by(tmp_path, 1, "orders.api:hub", "orders.api:ring1", "orders.chain:s01")
+    _named_by(tmp_path, 2, "orders.api:ring1")
+    analysis = _analysis(tmp_path)
+    limited = compute_service_facts(analysis)
+    monkeypatch.setattr("wm_doc.effects.MAX_ENTRY_POINTS", 1_000)
+    monkeypatch.setattr("wm_doc.effects.MAX_ENTRY_DEPTH", 1_000)
+    every = compute_service_facts(analysis)
+
+    for name, facts in every.items():
+        assert facts.hidden_entry_points == 0, name
+        found = limited[name]
+        assert len(found.entry_points) + found.hidden_entry_points == len(facts.entry_points), name
+    # The hub: itself, ring1 twice, s01 and the 20 services nothing calls.
+    assert len(every["orders.api:hub"].entry_points) == 24
+    assert len(limited["orders.api:hub"].entry_points) == 15
+    # A service that nothing calls is an entry point of what it calls, not of itself.
+    assert every["orders.top:u00"].entry_points == ()
+
+    table = render_entry_points_table(limited["orders.api:hub"])
+    assert table.endswith("| ... 9 more | | |\n")
+    # s14 is reached only from s01, more calls away than the walk up goes.
+    far = limited["orders.chain:s14"]
+    assert (far.entry_points, far.hidden_entry_points) == ((), 1)
+    assert "  ... and 1 more entry point(s)" in far.text()
+    assert "1 entry point(s) reach this service" in render_entry_points_table(far)
 
 
 def test_effects_table_and_facts_text(tmp_path: Path) -> None:

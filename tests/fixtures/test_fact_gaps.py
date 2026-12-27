@@ -109,3 +109,32 @@ def test_only_a_helper_that_touches_nothing_is_left_out_by_its_name(tmp_path: Pa
     analysis = package.analyze()
     [service] = [s for s in analysis.services if s.identity.full_name == "orders.api:handle"]
     assert coverage_targets(service, _facts(analysis)) == ["orders.api:convertOrderToInvoice"]
+
+
+def test_every_entry_point_is_counted_even_when_only_some_are_listed(tmp_path: Path) -> None:
+    package = FlowPackage(tmp_path, "Orders")
+    package.service("orders.api:hub", "")
+    for number in range(40):
+        _jms_trigger(tmp_path, f"t{number:02d}", "orders.api:hub")
+    facts = _facts(package.analyze())["orders.api:hub"]
+    assert len(facts.entry_points) + facts.hidden_entry_points == 40
+    assert "... and 34 more entry point(s)" in facts.text()  # 6 of the 40 are written out
+
+
+def test_a_descriptor_starts_every_service_it_names(tmp_path: Path) -> None:
+    package = FlowPackage(tmp_path, "Orders")
+    names = [f"orders.ops:op{number:02d}" for number in range(60)]
+    for name in names:
+        package.service(name, "")
+    folder = tmp_path / "Orders" / "ns" / "orders" / "ws" / "OrdersWsd"
+    folder.mkdir(parents=True)
+    operations = "".join(
+        f'<record><value name="serviceName">{name}</value></record>' for name in names
+    )
+    (folder / "node.ndf").write_text(
+        '<Values version="2.0"><value name="node_type">webServiceDescriptor</value>'
+        f'<array name="operations" type="record" depth="1">{operations}</array></Values>',
+        encoding="utf-8",
+    )
+    facts = _facts(package.analyze())
+    assert [name for name in names if not facts[name].entry_points] == []

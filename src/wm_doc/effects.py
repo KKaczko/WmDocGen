@@ -96,9 +96,11 @@ class EntryPoint:
 class ServiceFacts:
     service: str
     callers: tuple[str, ...]
-    entry_points: tuple[EntryPoint, ...]
+    entry_points: tuple[EntryPoint, ...]  # the nearest ones
     effects: tuple[DataEffect, ...]
     hidden_effects: int = 0
+    # Entry points that reach the service too but are not listed, so the sum is all of them.
+    hidden_entry_points: int = 0
     # Calls of decoded DynamicSQL/CustomSQL adapter services: loops around them and what
     # their input maps pass into text substitutions and `$connectionName` (`jdbc_facts`).
     database_calls: tuple[str, ...] = ()
@@ -112,11 +114,12 @@ class ServiceFacts:
             lines.append(f"  called by: {shown}" + (f" and {extra} more" if extra else ""))
         else:
             lines.append("  called by: no service in the analysed packages")
-        for entry in self.entry_points[:MAX_ENTRY_POINTS_IN_TEXT]:
+        written = self.entry_points[:MAX_ENTRY_POINTS_IN_TEXT]
+        for entry in written:
             chain = " -> ".join(entry.path)
             lines.append(f"  entry point: {entry.kind} {entry.name}: {chain}")
-        if len(self.entry_points) > MAX_ENTRY_POINTS_IN_TEXT:
-            extra = len(self.entry_points) - MAX_ENTRY_POINTS_IN_TEXT
+        extra = len(self.entry_points) + self.hidden_entry_points - len(written)
+        if extra:
             lines.append(f"  ... and {extra} more entry point(s)")
         lines.append("data and systems touched (including services it calls):")
         if not self.effects:
@@ -165,15 +168,18 @@ def compute_service_facts(
     effects = _transitive_effects(services, own)
     callers = direct_callers(services)
     entries = entry_markers(analysis)
+    totals = _entry_point_totals(services, callers, entries)
     facts: dict[str, ServiceFacts] = {}
     for name in services:
         all_effects = effects[name]
+        entry_points = _entry_points(name, callers, entries)
         facts[name] = ServiceFacts(
             service=name,
             callers=tuple(sorted(callers.get(name, ()), key=str.casefold)),
-            entry_points=_entry_points(name, callers, entries),
+            entry_points=entry_points,
             effects=tuple(all_effects[:MAX_EFFECTS]),
             hidden_effects=max(len(all_effects) - MAX_EFFECTS, 0),
+            hidden_entry_points=totals[name] - len(entry_points),
             database_calls=caller_lines(services[name], services, call_inputs),
         )
     return facts
@@ -557,7 +563,11 @@ def _entry_points(
     callers: dict[str, set[str]],
     markers: dict[str, list[tuple[str, str]]],
 ) -> tuple[EntryPoint, ...]:
-    """Walk up the callers from *service*, collecting the entry points that reach it."""
+    """Walk up the callers from *service*, collecting the nearest entry points that reach it.
+
+    It stops at a limit, because following every path up from every service takes too long on a
+    large server; `_entry_point_totals` counts them all.
+    """
     found: list[EntryPoint] = []
     visited = {service}
     queue: deque[tuple[str, ...]] = deque([(service,)])
@@ -576,3 +586,36 @@ def _entry_points(
                 visited.add(caller)
                 queue.append((caller, *path))
     return tuple(found[:MAX_ENTRY_POINTS])
+
+
+def _entry_point_totals(
+    services: Mapping[str, FlowService],
+    callers: Mapping[str, set[str]],
+    markers: Mapping[str, list[tuple[str, str]]],
+) -> dict[str, int]:
+    """How many entry points reach each service, counted as `_entry_points` lists them.
+
+    Each service that is an entry point is followed down its calls once: every marker counts for
+    the service and all below it, a service without callers or markers only for those below it.
+    """
+    callees: dict[str, list[str]] = defaultdict(list)
+    for name, found in callers.items():
+        for caller in found:
+            callees[caller].append(name)
+    totals = dict.fromkeys(services, 0)
+    for name in services:
+        count = len(markers.get(name, ()))
+        if not count and callers.get(name):
+            continue
+        reached = {name}
+        waiting = [name]
+        while waiting:
+            for callee in callees.get(waiting.pop(), ()):
+                if callee not in reached:
+                    reached.add(callee)
+                    waiting.append(callee)
+        if not count:
+            reached.discard(name)
+        for item in reached:
+            totals[item] += count or 1
+    return totals

@@ -547,7 +547,13 @@ def render_effects_table(facts: ServiceFacts) -> str:
 
 def render_entry_points_table(facts: ServiceFacts) -> str:
     """What reaches this service: artifacts naming a caller, processes, uncalled callers."""
+    hidden = facts.hidden_entry_points
     if not facts.entry_points:
+        if hidden:
+            return (
+                f"No entry point was found within the depth limit. {hidden} entry point(s) reach "
+                "this service through longer call chains.\n"
+            )
         if facts.callers:
             return "No entry point was found within the depth limit.\n"
         return (
@@ -558,6 +564,8 @@ def render_entry_points_table(facts: ServiceFacts) -> str:
     lines = ["| Entry point | Kind | Path |", "| --- | --- | --- |"]
     for entry in facts.entry_points:
         lines.append(f"| {entry.name} | {_escape_table(entry.kind)} | {_chain(entry.path)} |")
+    if hidden:
+        lines.append(f"| ... {hidden} more | | |")
     return "\n".join(lines) + "\n"
 
 
