@@ -10,6 +10,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Literal
 
 from wm_doc import __version__
@@ -662,8 +663,14 @@ class _GraphTable:
         return GraphData(services=self.service_ids, targets=self.targets, edges=self.edges)
 
 
+@lru_cache(maxsize=65_536)
+def _step(name: str, identifier: str | None) -> PathStep:
+    """One object per service: on a large server the same steps stand in very many chains."""
+    return PathStep(name=name, id=identifier)
+
+
 def _path(names: Iterable[str], refs: Mapping[str, str], guard: TextGuard) -> list[PathStep]:
-    return [PathStep(name=guard.name(name), id=refs.get(name)) for name in names]
+    return [_step(guard.name(name), refs.get(name)) for name in names]
 
 
 def _effect(effect: DataEffect, refs: Mapping[str, str], guard: TextGuard) -> Effect:
