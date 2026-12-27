@@ -69,7 +69,6 @@ from wm_doc.glossary import (
 from wm_doc.ir import (
     AnalysisResult,
     FlowService,
-    Importance,
     ServiceSignature,
     ServiceType,
     SignatureField,
@@ -321,8 +320,8 @@ def coverage_targets(
 ) -> list[str]:
     """Calls a complete detailed flow names: services and data-moving platform calls.
 
-    A helper by name (`*utils*`, see the classification config) is left out only when `facts`
-    show that it touches nothing. A call outside the analysed packages is never left out.
+    No service is left out, whatever its name or its facts say (owner decision, 2026-12-27, for
+    now), so `facts` are not read.
     """
     targets: list[str] = []
     for call in service.call_occurrences:
@@ -332,10 +331,6 @@ def coverage_targets(
         if is_builtin_name(target):
             effect = builtin_effect(target)
             if effect is None or effect.family not in COVERAGE_FAMILIES:
-                continue
-        elif call.target_classification.importance is Importance.LOW:
-            known = facts.get(target) if facts is not None else None
-            if known is not None and not any(item.propagates for item in known.effects):
                 continue
         targets.append(target)
     return targets

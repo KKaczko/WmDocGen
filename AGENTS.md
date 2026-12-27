@@ -121,7 +121,9 @@ descriptions again".
   handling.
 - Facts are complete: only a view shortens, and it always says how much it leaves out
   (`hidden_effects`, `hidden_entry_points`, `via_text`). No fact is dropped by a depth, a count or
-  a name pattern (`neverImportant` only quietens views).
+  a name pattern. Owner decision (2026-12-27, for now): no called service is left out of what a
+  description must name or of "What runs, in order", not even a local helper that touches nothing;
+  `neverImportant` only groups helpers in the call graph images.
 - Facts are never inferred from names. Every data-effect row states how it is known. Artifact
   references are exact full-name matches only; no other value from those files is kept.
 - Defaults: literal and free-text disclosure `include`, with the secret guard evaluated first in

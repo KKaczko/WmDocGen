@@ -538,12 +538,13 @@ messages; in `include` mode, only that of services whose EXIT label or failure m
 secret-like (now withheld). Their approved descriptions then show "approved, facts changed".
 
 **Facts are complete.** Data effects are kept however deep the call that causes them; a long call
-chain is shortened only where it is shown. A call outside the analysed packages is never left out
-because its name looks like a helper (`log*`, `convert*`, `*utils*`), and a local helper only when
-its own facts show that it touches nothing. The entry points that are not listed are counted, and
-all references of a large descriptor are read. What changes once after the upgrade: the facts of
-the services concerned, so their approved descriptions show "approved, facts changed" and their
-unedited drafts are written again on the next `describe`.
+chain is shortened only where it is shown. No called service is left out because its name looks
+like a helper (`log*`, `convert*`, `*utils*`), whether it is in the analysed packages or not; only
+the call graph images put such helpers into one box, with their number. The entry points that are
+not listed are counted, and all references of a large descriptor are read. What changes once after
+the upgrade: the facts of the services and entry points concerned, so their approved descriptions
+show "approved, facts changed" and their unedited drafts are written again on the next run. A flow
+with many helper calls may now be described in parts, because helpers count as calls too.
 
 **Secret guard `secret-guard.v4`.** The SQL of an adapter service is judged by the values written
 in it, no longer by the names it uses: `WHERE SESSION_ID = ?` or a table `PAYMENT_TOKENS` is shown,

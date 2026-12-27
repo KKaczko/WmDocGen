@@ -97,7 +97,7 @@ def test_a_call_outside_the_packages_is_never_hidden_by_its_name(
     assert target in coverage_targets(service, facts)
 
 
-def test_only_a_helper_that_touches_nothing_is_left_out_by_its_name(tmp_path: Path) -> None:
+def test_no_service_is_left_out_by_its_name(tmp_path: Path) -> None:
     package = FlowPackage(tmp_path, "Orders")
     _adapter(tmp_path, "insertInvoice", "INSERT INTO INVOICES (ID) VALUES (?)")
     package.service("orders.api:convertOrderToInvoice", invoke("orders.db:insertInvoice"))
@@ -109,7 +109,10 @@ def test_only_a_helper_that_touches_nothing_is_left_out_by_its_name(tmp_path: Pa
     )
     analysis = package.analyze()
     [service] = [s for s in analysis.services if s.identity.full_name == "orders.api:handle"]
-    assert coverage_targets(service, _facts(analysis)) == ["orders.api:convertOrderToInvoice"]
+    assert coverage_targets(service, _facts(analysis)) == [
+        "orders.api:convertOrderToInvoice",
+        "orders.utils:formatDate",
+    ]
 
 
 def test_every_entry_point_is_counted_even_when_only_some_are_listed(tmp_path: Path) -> None:

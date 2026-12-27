@@ -78,8 +78,8 @@ Subsystems:
   the same kind of server; `wm_doc.provider_probe` reports which one works.
 - Classification in `wm_doc.config` applies deterministic, case-insensitive glob rules. `neverImportant`
   rules take precedence over important service rules. They quieten views and never remove a fact:
-  `describer.coverage_targets` leaves a helper out by its name only when it is in the analysed
-  packages and its facts show no effect, and the call graph counts the helpers it leaves out.
+  `describer.coverage_targets` leaves no service out by its name, and the call graph counts the
+  helpers it leaves out.
 - Dependency resolution is exact-name only. It resolves static `INVOKE`, `MAPINVOKE`, and
   statically confirmed Java invocation targets to discovered FLOW, Java, or opaque Service metadata
   and keeps unresolved targets explicit in the IR.

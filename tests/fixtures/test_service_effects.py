@@ -11,6 +11,7 @@ from wm_doc.analysis import analyze_path
 from wm_doc.cli import app
 from wm_doc.config import load_config
 from wm_doc.effects import ServiceFacts, compute_service_facts
+from wm_doc.entrypoints import EntryPointReader
 from wm_doc.external_systems import ExternalSystem, ExternalSystemCatalog
 from wm_doc.ir import AnalysisResult, ReferenceTargetKind
 from wm_doc.render.service_markdown import render_effects_table, render_entry_points_table
@@ -155,6 +156,30 @@ def test_effects_propagate_with_via_chain_and_name_every_outside_call(tmp_path: 
     assert helper.where == "outside the analysed packages"
     external = next(e for e in facts.effects if "billing.core" in e.object)
     assert external.where == "outside the analysed packages"
+
+
+def test_what_runs_names_helpers_and_services_that_are_not_analysed(tmp_path: Path) -> None:
+    _flow(tmp_path, "orders.utils", "formatDate", "")
+    _raw_node(
+        tmp_path,
+        "orders.sap",
+        "logisticsCreate",
+        '<Values version="2.0"><value name="svc_type">AdapterService</value></Values>',
+    )
+    _flow(
+        tmp_path,
+        "orders.api",
+        "_post",
+        _invoke("orders.utils:formatDate") + _invoke("orders.sap:logisticsCreate"),
+    )
+    analysis = _analysis(tmp_path)
+    reader = EntryPointReader(analysis, compute_service_facts(analysis))
+
+    page = reader.read(reader.sources["orders.api:_post"]).markdown()
+
+    runs = page.split("What runs, in order")[1].split("Decisions")[0]
+    assert "`orders.utils:formatDate`" in runs
+    assert "`orders.sap:logisticsCreate`" in runs
 
 
 def test_declared_external_system_names_the_target(tmp_path: Path) -> None:
