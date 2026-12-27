@@ -35,7 +35,6 @@ from wm_doc.ir import (
     AdapterRole,
     AnalysisResult,
     FlowService,
-    Importance,
     ReferenceTargetKind,
     ServiceDocumentUsageRole,
     ServiceType,
@@ -229,8 +228,6 @@ def _own_effects(
             continue
         if is_builtin_name(target):
             continue
-        if call.target_classification.importance is Importance.LOW:
-            continue  # helpers such as *utils* (see the classification config) move no data
         if resolved.get(target, call.resolved):
             callee = services.get(target)
             # An adapter service with a decoded configuration brings its own table effect

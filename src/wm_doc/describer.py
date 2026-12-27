@@ -316,8 +316,14 @@ COVERAGE_FAMILIES = {
 }
 
 
-def coverage_targets(service: FlowService) -> list[str]:
-    """Calls a complete detailed flow names: services and data-moving platform calls."""
+def coverage_targets(
+    service: FlowService, facts: Mapping[str, ServiceFacts] | None = None
+) -> list[str]:
+    """Calls a complete detailed flow names: services and data-moving platform calls.
+
+    A helper by name (`*utils*`, see the classification config) is left out only when `facts`
+    show that it touches nothing. A call outside the analysed packages is never left out.
+    """
     targets: list[str] = []
     for call in service.call_occurrences:
         target = call.target
@@ -328,7 +334,9 @@ def coverage_targets(service: FlowService) -> list[str]:
             if effect is None or effect.family not in COVERAGE_FAMILIES:
                 continue
         elif call.target_classification.importance is Importance.LOW:
-            continue  # utilities such as *utils* (see the classification config)
+            known = facts.get(target) if facts is not None else None
+            if known is not None and not any(item.propagates for item in known.effects):
+                continue
         targets.append(target)
     return targets
 
@@ -1552,7 +1560,9 @@ class _Run:
         )
         self.session.count_glossary(glossary)
         limits = self.options.config.describe.fieldLimits
-        coverage = coverage_call_ids(flow, coverage_targets(service)) if flow is not None else ()
+        coverage: tuple[str, ...] = ()
+        if flow is not None:
+            coverage = coverage_call_ids(flow, coverage_targets(service, self.facts))
         # The facts without ids: a word there that looks like an id is a name (see `name_ids`).
         readable = glossary.after(deterministic)
         if flow is not None and (fitted.steps_cut or len(coverage) > LARGE_CALLS):

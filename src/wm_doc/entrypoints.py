@@ -540,7 +540,7 @@ class EntryPointReader:
     ) -> None:
         name = service.identity.full_name
         walk.services.append(name)
-        targets = set(coverage_targets(service))
+        targets = set(coverage_targets(service, self.facts))
         resolved = {item.target_service: item.resolved for item in service.unique_dependencies}
         logic = self.logic(name)
         calls: list[tuple[str, str]] = []
@@ -573,7 +573,7 @@ class EntryPointReader:
                 continue
             if depth > 0:
                 self._below(callee, indent + 1, depth - 1, walk, purposes, handlers)
-            elif coverage_targets(callee):
+            elif coverage_targets(callee, self.facts):
                 last = walk.lines[-1]
                 walk.lines[-1] = FactLine(f"{last.text} (its own calls are not listed)", last.depth)
         if _calls_unknown_target(service):
@@ -639,7 +639,7 @@ class EntryPointReader:
         ]
 
     def _case_targets(self, name: str, logic: FlowLogic, case: DecisionCase) -> list[str]:
-        targets = set(coverage_targets(self.services[name]))
+        targets = set(coverage_targets(self.services[name], self.facts))
         calls: list[CallContext] = [logic.call(call_id) for call_id in case.call_ids]
         return list(
             dict.fromkeys(
@@ -732,7 +732,7 @@ class EntryPointReader:
 
     def _failure_lines(self, name: str, logic: FlowLogic) -> list[str]:
         """What runs after a failure, and the EXITs that signal one."""
-        targets = set(coverage_targets(self.services[name]))
+        targets = set(coverage_targets(self.services[name], self.facts))
         after: dict[str, list[str]] = {}
         for call in logic.calls:
             if call.reach is Reach.FAILURE_PATH and (

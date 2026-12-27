@@ -365,8 +365,8 @@
   },
   "sample.orders.intake:validateOrderBatch": {
     "decisions_block": "c19204f9e7746fe273bdbe075d9855e6aef84b25cef26e46462a76a382d4d1bd",
-    "facts": "96a8278f9133f455",
-    "facts_basis_2": "cd577776efe80581",
+    "facts": "47efcf407288aa5a",
+    "facts_basis_2": "7d9ad98d5b56a022",
     "prompt_level_0": "81082175a4c9a9777407ee652b4395dffdb09587ec803594896cdb8007fe493c",
     "prompt_level_0_annotated": "560dad2a29bf843ff2285f6ee4e8c9941bd00a81862e32c564e6aae25b9eed30",
     "prompt_level_1": "2b9e38250e1fb0a7414d899c1a74ca231708177be764efce48f1154e3799d225",

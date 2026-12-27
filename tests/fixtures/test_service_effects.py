@@ -141,7 +141,7 @@ def test_platform_effects_read_location_from_literals_and_mappings(tmp_path: Pat
     ) in rows
 
 
-def test_effects_propagate_with_via_chain_and_skip_utilities(tmp_path: Path) -> None:
+def test_effects_propagate_with_via_chain_and_name_every_outside_call(tmp_path: Path) -> None:
     facts = _facts(_orders_server(tmp_path))["orders.api:createOrder"]
     by_action = {e.action: e for e in facts.effects}
 
@@ -150,7 +150,8 @@ def test_effects_propagate_with_via_chain_and_skip_utilities(tmp_path: Path) -> 
     assert adapter.object == "service `orders.db:insertOrder`"
     assert adapter.where == "`orders.connections:ordersDb`"
     assert adapter.known_from == "reference in its node.ndf"
-    assert not any("orders.utils" in e.object for e in facts.effects)
+    helper = next(e for e in facts.effects if "orders.utils" in e.object)
+    assert helper.where == "outside the analysed packages"
     external = next(e for e in facts.effects if "billing.core" in e.object)
     assert external.where == "outside the analysed packages"
 

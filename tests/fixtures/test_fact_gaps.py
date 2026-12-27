@@ -5,8 +5,10 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
+import pytest
 from flowxml import FlowPackage, invoke
 
+from wm_doc.describer import coverage_targets
 from wm_doc.effects import ServiceFacts, compute_service_facts
 from wm_doc.entrypoints import EntryPointReader
 from wm_doc.idata_binary import BinaryArray, BinaryDocument, encode_idata
@@ -71,3 +73,39 @@ def test_an_effect_far_down_a_call_chain_is_kept(tmp_path: Path) -> None:
     reader = EntryPointReader(analysis, facts)
     page = reader.read(reader.sources["orders.triggers:onOrder"]).markdown()
     assert "`ORDERS`" in page.split("Data and systems touched")[1]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "wms.api:logisticsCreateShipment",  # log*
+        "erp.api:convertQuoteToOrder",  # convert*
+        "erp.utils.sap:createInvoice",  # *utils*
+        "crm.api:createLead",
+    ],
+)
+def test_a_call_outside_the_packages_is_never_hidden_by_its_name(
+    tmp_path: Path, target: str
+) -> None:
+    package = FlowPackage(tmp_path, "Orders")
+    package.service("orders.api:ship", invoke(target))
+    analysis = package.analyze()
+    facts = _facts(analysis)
+    assert target in facts["orders.api:ship"].text()
+    [service] = [s for s in analysis.services if s.identity.full_name == "orders.api:ship"]
+    assert target in coverage_targets(service, facts)
+
+
+def test_only_a_helper_that_touches_nothing_is_left_out_by_its_name(tmp_path: Path) -> None:
+    package = FlowPackage(tmp_path, "Orders")
+    _adapter(tmp_path, "insertInvoice", "INSERT INTO INVOICES (ID) VALUES (?)")
+    package.service("orders.api:convertOrderToInvoice", invoke("orders.db:insertInvoice"))
+    package.service("orders.utils:formatDate", invoke("pub.string:trim"))
+    package.service(
+        "orders.api:handle",
+        invoke("orders.api:convertOrderToInvoice"),
+        invoke("orders.utils:formatDate"),
+    )
+    analysis = package.analyze()
+    [service] = [s for s in analysis.services if s.identity.full_name == "orders.api:handle"]
+    assert coverage_targets(service, _facts(analysis)) == ["orders.api:convertOrderToInvoice"]
