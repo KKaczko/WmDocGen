@@ -11,6 +11,7 @@ from jinja2 import Template
 
 from wm_doc.adapters import sql_objects_phrase
 from wm_doc.builtins import builtin_effect, is_builtin_name
+from wm_doc.effects import ServiceFacts, via_text
 from wm_doc.flow_callers import compute_decision_inputs
 from wm_doc.flow_lineage import compute_flow_lineage
 from wm_doc.flow_logic import compute_flow_logic
@@ -48,7 +49,6 @@ from wm_doc.render.jdbc_markdown import render_jdbc_section, render_key_findings
 from wm_doc.render.service_summary import derived_layer, render_service_summary
 
 if TYPE_CHECKING:
-    from wm_doc.effects import ServiceFacts
     from wm_doc.service_docs import ServiceDoc
 
 IMPORTANCE_ORDER = {"IMPORTANT": 0, "NORMAL": 1, "LOW": 2}
@@ -532,7 +532,7 @@ def render_effects_table(facts: ServiceFacts) -> str:
         "| --- | --- | --- | --- | --- |",
     ]
     for effect in facts.effects:
-        via = _chain(effect.via) if effect.via else "this service"
+        via = via_text(effect.via, " → ", "`") if effect.via else "this service"
         lines.append(
             f"| {_escape_table(effect.object)} | {_escape_table(effect.action)} "
             f"| {_escape_table(effect.where)} | {via} | {effect.known_from} |"

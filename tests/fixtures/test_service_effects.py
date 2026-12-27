@@ -193,6 +193,25 @@ def test_artifact_references_are_exact_name_matches_without_values(tmp_path: Pat
     assert "s3cret-value" not in analysis.model_dump_json()
 
 
+def test_a_long_call_chain_is_shortened_only_where_it_is_shown(tmp_path: Path) -> None:
+    _orders_server(tmp_path)
+    for level in range(1, 10):
+        below = f"orders.chain:s{level + 1}" if level < 9 else "orders.api:notifyCrm"
+        _flow(tmp_path, "orders.chain", f"s{level}", _invoke(below))
+    every = _facts(tmp_path)
+    facts = every["orders.chain:s1"]
+
+    http = next(e for e in facts.effects if e.object == "HTTP request")
+    names = [f"orders.chain:s{level}" for level in range(2, 10)]
+    assert http.via == (*names, "orders.api:notifyCrm")
+    assert " via orders.chain:s2 -> ... 7 more ... -> orders.api:notifyCrm" in facts.text()
+    shown = "`orders.chain:s2` → ... 7 more ... → `orders.api:notifyCrm`"
+    assert f"| {shown} | literal |" in render_effects_table(facts)
+    # Six services are still written out.
+    six = " -> ".join([*names[3:], "orders.api:notifyCrm"])
+    assert f" via {six}\n" in every["orders.chain:s4"].text()
+
+
 def test_entry_points_follow_callers_to_the_trigger(tmp_path: Path) -> None:
     facts = _facts(_orders_server(tmp_path))["orders.api:notifyCrm"]
 

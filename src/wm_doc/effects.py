@@ -46,12 +46,13 @@ from wm_doc.pseudocode import call_inputs
 from wm_doc.sql_analysis import OBJECT_NAME, PROCEDURE_NAME
 from wm_doc.triggers import trigger_summary
 
-MAX_VIA_DEPTH = 6
 MAX_EFFECTS = 40
 MAX_ENTRY_POINTS = 15
 MAX_ENTRY_POINTS_IN_TEXT = 6
 MAX_ENTRY_DEPTH = 12
 MAX_CALLERS_SHOWN = 10
+# A longer call chain is shortened only where it is shown (`via_text`), never in the facts.
+MAX_VIA_SHOWN = 6
 ADAPTER_KNOWN_FROM = "adapter service configuration"
 # Tables read from a decoded DynamicSQL/CustomSQL template (`sql_analysis.py`).
 ADAPTER_SQL_KNOWN_FROM = "adapter SQL template"
@@ -122,7 +123,7 @@ class ServiceFacts:
         if not self.effects:
             lines.append("  none found")
         for effect in self.effects:
-            via = f" via {' -> '.join(effect.via)}" if effect.via else ""
+            via = f" via {via_text(effect.via)}" if effect.via else ""
             lines.append(
                 f"  {effect.action}: {effect.object} -> {effect.where} "
                 f"[{effect.known_from}]{via}"
@@ -133,6 +134,14 @@ class ServiceFacts:
             lines.append("JDBC adapter calls (direct):")
             lines += [f"  {line}" for line in self.database_calls]
         return "\n".join(lines)
+
+
+def via_text(via: tuple[str, ...], arrow: str = " -> ", quote: str = "") -> str:
+    """The call chain to an effect; a long one keeps both ends and says how many are left out."""
+    names = [f"{quote}{name}{quote}" for name in via]
+    if len(names) > MAX_VIA_SHOWN:
+        names = [names[0], f"... {len(names) - 2} more ...", names[-1]]
+    return arrow.join(names)
 
 
 def compute_service_facts(
@@ -426,9 +435,8 @@ def _transitive_effects(
         for callee in callees:
             # Inside a call cycle a callee may not be finished yet; use what it does itself.
             for effect in effects.get(callee, own[callee]):
-                if not effect.propagates or len(effect.via) >= MAX_VIA_DEPTH:
-                    continue
-                collected.append(replace(effect, via=(callee, *effect.via)))
+                if effect.propagates:
+                    collected.append(replace(effect, via=(callee, *effect.via)))
         effects[name] = _dedupe(collected)
     return effects
 
