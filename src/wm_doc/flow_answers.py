@@ -7,7 +7,8 @@ of the text, so a condition is never paraphrased or invented. The ids are only f
 and these checks: no reader sees them (`item_texts`, `name_ids`). Before an answer is accepted
 the items are checked against the facts (`flow_logic`):
 
-- R1: every id exists, and a case belongs to the decision the item names.
+- R1: every id exists, and a case belongs to the decision the item names, or one of the two
+  lies inside the other: "in the case where the call worked, D2 looks at the type" is right.
 - R2: a call or EXIT sits in an item about the innermost case it runs in (or about no case).
 - R3: every call that matters is listed by some item; one item does not mix calls that run
   only after a failure with calls that run otherwise.
@@ -431,7 +432,7 @@ def _references(logic: FlowLogic, number: int, item: FlowItem) -> list[Violation
         found.append(
             Violation(FlowRule.R1, f"item {number}: {_echo(item.case)} is not a case id")
         )
-    if case is not None and decision is not None and not case.id.startswith(f"{decision.id}."):
+    if case is not None and decision is not None and not _related(logic, decision, case):
         found.append(
             Violation(
                 FlowRule.R1, f"item {number}: case {case.id} does not belong to {decision.id}"
@@ -444,6 +445,24 @@ def _references(logic: FlowLogic, number: int, item: FlowItem) -> list[Violation
         if _exit(logic, exit_id) is None:
             found.append(Violation(FlowRule.R1, f"item {number}: {exit_id} is not an EXIT id"))
     return found
+
+
+def _related(logic: FlowLogic, decision: Decision, case: DecisionCase) -> bool:
+    """Whether the case is one of the decision's, or one lies inside the other.
+
+    The condition in front of the text comes from the case alone, and R2 places the calls, so
+    naming the decision inside the case, or the one around it, states nothing wrong.
+    """
+    owner = logic.decision(case.id.split(".", 1)[0])
+    return (
+        owner.id == decision.id
+        or any(case.id in term.case_ids for term in _cases_around(decision))
+        or any(term.decision_id == decision.id for term in _cases_around(owner))
+    )
+
+
+def _cases_around(decision: Decision) -> list[GuardTerm]:
+    return [term for term in decision.guard.terms if term.kind is GuardKind.IN_CASE]
 
 
 def _outside(

@@ -510,7 +510,8 @@ service page shows this as "What its callers pass" under the field.
 describe prompt shows the pseudo-code with decision, case, call and EXIT ids and a block that
 lists each decision's cases with the calls in them. Each detailed-flow item comes back as text
 plus the ids it is about; the tool writes the case's condition in front of the text and checks
-the items (R1-R8: ids exist, a call or EXIT sits in the case it runs in, every call that
+the items (R1-R8: ids exist and a case belongs to the decision named with it or one lies
+inside the other, a call or EXIT sits in the case it runs in, every call that
 matters and that the prompt shows is listed, decisions that choose calls have an item, values
 come from the facts, no "always" for a call that runs only under a condition, no item names a
 call of another case, items in the order the steps run) as part of the answer's single

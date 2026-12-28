@@ -143,8 +143,10 @@ Point the commands at the server's `packages` directory, or a copy of it.
    ids are only a language between the tool and the model: with them the tool can check the
    answer, and none of them is written to a description. The tool writes the condition in
    front of the item in words ("When `/request/status` is `ACTIVE`: ..."), so a condition is
-   never paraphrased, and checks the items against the facts before the answer is accepted: every id exists, each call sits in the case it runs in, and every
-   call that matters is listed (all levels with a detailed flow). `thorough` and `deep` also
+   never paraphrased, and checks the items against the facts before the answer is accepted: every
+   id exists, a case and a decision named together belong together (one may lie inside the other),
+   each call sits in the case it runs in, and every call that matters is listed (all levels with a
+   detailed flow). `thorough` and `deep` also
    reject values that are not in the facts, "always" for a call that runs only under a
    condition, a decision that chooses calls but has no item, an item that names a call which
    runs only in another case, and items out of the order the steps run (cases of one BRANCH

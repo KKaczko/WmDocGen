@@ -280,6 +280,107 @@ def test_unknown_ids_fail(tmp_path: Path) -> None:
     assert outcome is DescribeOutcome.REJECTED
 
 
+NESTED = "shop.api:getItem"
+
+
+def _nested(root: Path) -> AnalysisResult:
+    """D1 asks whether the call worked; D2 and D3 lie in its case `0`, D4 in the other one."""
+    pkg = FlowPackage(root, "Shop")
+    pkg.service(
+        NESTED,
+        invoke("shop.ws:getItem"),
+        branch(
+            case(
+                "0",
+                branch(
+                    case(
+                        "A",
+                        branch(case("EU", invoke("shop.map:typeAEu")), switch="/item/region"),
+                    ),
+                    case("$default", invoke("shop.map:other")),
+                    switch="/item/type",
+                ),
+            ),
+            case("$default", branch(case("1", invoke("shop.err:retry")), switch="/attempt")),
+            switch="/result/errorCode",
+        ),
+        inputs=[record("item", [string("type"), string("region")])],
+    )
+    return pkg.analyze()
+
+
+def _logic(analysis: AnalysisResult, name: str) -> FlowLogic:
+    service = next(item for item in analysis.services if item.identity.full_name == name)
+    logic = compute_flow_logic(service)
+    assert logic is not None
+    return logic
+
+
+def _r1(logic: FlowLogic, decision: str, case_id: str, *calls: str) -> list[str]:
+    item = FlowItem("Text.", decision, case_id, calls)
+    return [found.message for found in check_items([item], logic, (), "") if found.rule == "R1"]
+
+
+def test_a_decision_and_a_case_may_lie_inside_each_other(tmp_path: Path) -> None:
+    logic = _logic(_nested(tmp_path / "packages"), NESTED)
+    assert [decision.switch.text() for decision in logic.decisions if decision.switch] == [
+        "/result/errorCode",
+        "/item/type",
+        "/item/region",
+        "/attempt",
+    ]
+
+    # About a decision, in the case it lies in: directly or further out.
+    assert _r1(logic, "D2", "D1.c1") == []
+    assert _r1(logic, "D3", "D2.c1") == [] and _r1(logic, "D3", "D1.c1") == []
+    # About a case, with the decision around it.
+    assert _r1(logic, "D1", "D2.c1") == [] and _r1(logic, "D1", "D3.c1") == []
+
+    # The decision lies in the other case, or the two have nothing to do with each other.
+    assert _r1(logic, "D2", "D1.c2") == ["item 1: case D1.c2 does not belong to D2"]
+    assert _r1(logic, "D4", "D1.c1") == ["item 1: case D1.c1 does not belong to D4"]
+    assert _r1(logic, "D4", "D2.c1") == ["item 1: case D2.c1 does not belong to D4"]
+    side_by_side = _logic(Setup(tmp_path / "other").analysis, SUBJECT)
+    assert _r1(side_by_side, "D2", "D1.c1") == ["item 1: case D1.c1 does not belong to D2"]
+
+
+def test_a_call_of_a_nested_decision_still_needs_its_own_case(tmp_path: Path) -> None:
+    logic = _logic(_nested(tmp_path / "packages"), NESTED)
+    other = next(call.id for call in logic.calls if call.target == "shop.map:other")
+    item = FlowItem("Text.", "D2", "D1.c1", (other,))
+
+    found = check_items([item], logic, (), "")
+
+    assert [violation.rule for violation in found] == [FlowRule.R2]
+
+
+def test_a_nested_decision_told_in_its_outer_case_is_accepted(tmp_path: Path) -> None:
+    root = tmp_path / "packages"
+    analysis = _nested(root)
+    items: Items = [
+        _item("Calls `shop.ws:getItem`.", calls=("C1",)),
+        _item("Looks at `/item/type` to choose the mapping.", "D2", "D1.c1"),
+        _item("Calls `shop.map:typeAEu`.", "D3", "D3.c1", ("C2",)),
+        _item("Calls `shop.map:other`.", "D2", "D2.c2", ("C3",)),
+        _item("Calls `shop.err:retry`.", "D4", "D4.c1", ("C4",)),
+    ]
+    provider = FlowProvider(lambda _number, _request: items)
+    options = DescribeOptions(
+        model="fake-model",
+        scan_root=root,
+        config=load_config(None),
+        docs_dir=tmp_path / "service-docs",
+        detail=DetailLevel.THOROUGH,
+    )
+
+    results, _stats = describe_services(analysis, [NESTED], provider, options)
+
+    assert results[0].outcome is DescribeOutcome.GENERATED, results[0].note
+    assert len(provider.requests) == 1
+    text = doc_path(tmp_path / "service-docs", "Shop", NESTED).read_text(encoding="utf-8")
+    assert "When `/result/errorCode` is `0`: Looks at `/item/type` to choose the mapping." in text
+
+
 def test_a_left_out_call_fails(tmp_path: Path) -> None:
     setup = Setup(tmp_path)
 
