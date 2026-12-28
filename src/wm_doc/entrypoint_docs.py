@@ -10,6 +10,10 @@ The model writes from the facts of :mod:`wm_doc.entrypoints`, with the Purpose l
 described services as context. What the facts leave no room for is written by the tool: which
 field a decision tests, the cases of a decision the model left out, and the sections for which
 there is nothing to describe.
+
+An entry point with more calls than fit one chapter gets a longer text, asked for chapter by
+chapter from facts that go as deep as the calls do (`entry_tree`, `describe_chapters`). Its file
+says `length: long`, holds those deeper facts, and its facts hash covers them.
 """
 
 from __future__ import annotations
@@ -29,26 +33,33 @@ from wm_doc.describer import (
     DescribeResult,
     DescribeStats,
     ProgressCallback,
+    TextLength,
     clean_text,
     open_session,
     system_prompt,
+    wanted_length,
 )
-from wm_doc.drafting import DraftJob, budget_chars, write_draft
+from wm_doc.drafting import Basis, DraftJob, Question, budget_chars, write_draft
 from wm_doc.effects import ServiceFacts, compute_service_facts
+from wm_doc.entry_tree import CHAPTER_CALLS, read_tree
 from wm_doc.entrypoints import (
     LIMITS_LADDER,
     NO_PATTERNS,
     TRIGGER_LIMIT,
+    EntryDecision,
     EntryPointFacts,
     EntryPointReader,
     EntryPointSource,
 )
 from wm_doc.external_systems import EMPTY_CATALOG, ExternalSystemCatalog
 from wm_doc.flow_answers import unknown_values
+from wm_doc.glossary import GlossaryNote
 from wm_doc.ir import AnalysisResult
 from wm_doc.ollama_provider import ModelProvider
 from wm_doc.service_docs import (
     ENTRY_PREFIX,
+    LENGTH_KEY,
+    LONG,
     DocState,
     ServiceDoc,
     entry_doc_path,
@@ -184,8 +195,25 @@ def answer_from_payload(payload: Any) -> EntryAnswer | None:
     if not isinstance(steps, list) or not isinstance(decisions, list) or not texts["purpose"]:
         return None
     cleaned = [clean_text(item, MAX_STEP_CHARS) for item in steps if isinstance(item, str)]
+    found = read_decisions(decisions)
+    if found is None:
+        return None
+    return EntryAnswer(
+        purpose=texts["purpose"],
+        comes_in=texts["comes_in"],
+        steps=tuple(item for item in cleaned if _has_words(item)),
+        decisions=found,
+        systems=texts["systems"],
+        errors=texts["errors"],
+    )
+
+
+def read_decisions(value: Any) -> tuple[tuple[int, str], ...] | None:
+    """Number and text of each decision in an answer; None when it has another form."""
+    if not isinstance(value, list):
+        return None
     found: dict[int, str] = {}
-    for item in decisions:
+    for item in value:
         number = item.get("decision") if isinstance(item, dict) else None
         text = item.get("text") if isinstance(item, dict) else None
         if not isinstance(number, int) or isinstance(number, bool) or not isinstance(text, str):
@@ -193,14 +221,7 @@ def answer_from_payload(payload: Any) -> EntryAnswer | None:
         if text.strip():
             joined = f"{found[number]} {text}" if number in found else text
             found[number] = clean_text(joined, MAX_DECISION_CHARS)
-    return EntryAnswer(
-        purpose=texts["purpose"],
-        comes_in=texts["comes_in"],
-        steps=tuple(item for item in cleaned if _has_words(item)),
-        decisions=tuple(sorted(found.items())),
-        systems=texts["systems"],
-        errors=texts["errors"],
-    )
+    return tuple(sorted(found.items()))
 
 
 def answer_payload(answer: EntryAnswer) -> dict[str, Any]:
@@ -227,7 +248,7 @@ def answer_text(answer: EntryAnswer) -> str:
     )
 
 
-def _correction(problems: list[str]) -> str:
+def entry_correction(problems: list[str]) -> str:
     lines = "\n".join(f"- {item}" for item in problems[:12])
     return (
         f"Your answer does not match the facts:\n{lines}\n"
@@ -244,13 +265,23 @@ ENTRY_SPEC: AnswerSpec[EntryAnswer] = AnswerSpec(
     to_payload=answer_payload,
     text_of=answer_text,
     problem_note="the text does not match the facts",
-    correction=_correction,
+    correction=entry_correction,
 )
 
 
 def answer_problems(answer: EntryAnswer, facts: EntryPointFacts, prompt_facts: str) -> list[str]:
     """Values and decision numbers in the answer that the facts do not contain."""
-    text = answer_text(answer)
+    known = {item.number for item in facts.decisions}
+    return text_problems(answer_text(answer), prompt_facts) + [
+        f"it describes decision {number}, but the facts have "
+        + (f"decisions 1 to {len(known)}" if known else "no numbered decision")
+        for number, _text in answer.decisions
+        if number not in known
+    ]
+
+
+def text_problems(text: str, prompt_facts: str) -> list[str]:
+    """Values in a text that the facts do not contain."""
     # Names and values stand in backticks in the facts, so whatever the answer puts there must
     # be made of words from the facts.
     words = {word.casefold() for word in _WORD_RE.findall(prompt_facts)}
@@ -259,18 +290,10 @@ def answer_problems(answer: EntryAnswer, facts: EntryPointFacts, prompt_facts: s
         for span in _SPAN_RE.findall(text)
         if any(word.casefold() not in words for word in _WORD_RE.findall(span))
     ]
-    problems = [
+    return [
         f"it names {value}, which is not in the facts"
         for value in dict.fromkeys([*unknown_values(text, prompt_facts), *spans])
     ]
-    known = {item.number for item in facts.decisions}
-    problems += [
-        f"it describes decision {number}, but the facts have "
-        + (f"decisions 1 to {len(known)}" if known else "no numbered decision")
-        for number, _text in answer.decisions
-        if number not in known
-    ]
-    return problems
 
 
 def complete_answer(
@@ -285,26 +308,50 @@ def complete_answer(
     by_number = dict(answer.decisions)
     texts = {item.key: by_number.get(item.number) for item in sent.decisions}
     items = {item.key: item for item in (*facts.decisions, *sent.decisions)}
-    decisions = tuple(
-        f"{item.title} (`{item.service}`): "
-        + (texts.get(key) or f"{'; '.join(item.outcomes)}.")
-        for key, item in items.items()
-    )
-    errors = answer.errors if facts.shows_errors and answer.errors else NO_ERRORS
-    if facts.source.is_trigger:
-        errors += f" {TRIGGER_LIMIT}"
+    decisions = tuple(decision_text(item, texts.get(key)) for key, item in items.items())
     _asked, most = step_range(sent.calls)
     steps = answer.steps[:most]
     if left_out := len(answer.steps) - len(steps):
         steps = (*steps, f"... and {left_out} more step(s)")
     return EntryNarrative(
         purpose=answer.purpose,
-        comes_in=answer.comes_in or f"{facts.source.kind}: {facts.source.label}.",
+        comes_in=comes_in_text(answer.comes_in, facts),
         steps=steps,
         decisions=decisions,
-        systems=answer.systems if facts.touches_data and answer.systems else NO_SYSTEMS,
-        errors=errors,
+        systems=systems_text(answer.systems, facts),
+        errors=errors_text(answer.errors, facts),
     )
+
+
+def decision_text(item: EntryDecision, text: str | None) -> str:
+    """What the model wrote about a decision, or else its cases from the facts."""
+    return f"{item.title} (`{item.service}`): " + (text or f"{'; '.join(item.outcomes)}.")
+
+
+def comes_in_text(text: str, facts: EntryPointFacts) -> str:
+    return text or f"{facts.source.kind}: {facts.source.label}."
+
+
+def systems_text(text: str, facts: EntryPointFacts) -> str:
+    return text if facts.touches_data and text else NO_SYSTEMS
+
+
+def errors_text(text: str, facts: EntryPointFacts) -> str:
+    errors = text if facts.shows_errors and text else NO_ERRORS
+    return f"{errors} {TRIGGER_LIMIT}" if facts.source.is_trigger else errors
+
+
+def facts_behind(
+    reader: EntryPointReader, source: EntryPointSource, doc: ServiceDoc | None
+) -> EntryPointFacts:
+    """The facts a description is about: those of a long one go as deep as its chapters.
+
+    Its hash has to cover them, or a change deep down would leave an approved text unmarked;
+    for short texts they would only mark approved files that never spoke of such depths.
+    """
+    if doc is not None and doc.length == LONG:
+        return read_tree(reader, source).facts
+    return reader.read(source)
 
 
 def hashed_facts(facts: EntryPointFacts) -> str:
@@ -344,8 +391,8 @@ def describe_entry_points(
     if unknown:
         raise DescribeError(f"Not an entry point: {', '.join(unknown[:5])}.")
     session = open_session(provider, options)
-    purposes = _purposes(load_service_docs(options.docs_dir, analysis.services))
-    jobs = [_job(reader, reader.sources[name], purposes, options) for name in wanted]
+    called = _verified(load_service_docs(options.docs_dir, analysis.services))
+    jobs = [_job(reader, reader.sources[name], called, options) for name in wanted]
     results: list[DescribeResult] = []
 
     def report(result: DescribeResult) -> None:
@@ -367,13 +414,59 @@ def describe_entry_points(
 def _job(
     reader: EntryPointReader,
     source: EntryPointSource,
-    purposes: Mapping[str, str],
+    called: Mapping[str, ServiceDoc],
     options: DescribeOptions,
-) -> DraftJob[EntryAnswer]:
-    facts = reader.read(source)
-    hashed = hashed_facts(facts)
-    glossary = options.glossary.note(hashed)
+) -> DraftJob:
+    from wm_doc.describe_chapters import ChaptersJob
+
+    path = entry_doc_path(options.docs_dir, source.package, source.name)
+    doc = read_doc(path)
+    length = wanted_length(options.length, doc)
+    tree = read_tree(reader, source) if length is not TextLength.SHORT else None
+    if tree is not None and length is TextLength.AUTO and tree.calls <= CHAPTER_CALLS:
+        tree = None
+
+    def basis(facts: EntryPointFacts) -> Basis:
+        hashed = hashed_facts(facts)
+        return Basis(hashed, facts_block(facts), options.glossary.note(hashed))
+
+    facts = tree.facts if tree is not None else reader.read(source)
+    now = basis(facts)
     system = system_prompt(ENTRY_SYSTEM_PROMPT, options.instructions)
+    text: ChaptersJob | Question[EntryAnswer]
+    if tree is not None:
+        text = ChaptersJob(tree, called, now.glossary, system)
+    else:
+        text = _question(reader, facts, _purposes(called), now.glossary, system, options)
+    other = doc is not None and (doc.length == LONG) != (tree is not None)
+    return DraftJob(
+        key=f"{ENTRY_PREFIX}{source.name}",
+        package=source.package,
+        path=path,
+        basis=now,
+        prompts=text.prompts,
+        write=text.write,
+        before=basis(facts_behind(reader, source, doc)) if other else None,
+        front_matter={
+            LENGTH_KEY: LONG
+            if tree is not None
+            else TextLength.SHORT.value
+            if length is TextLength.SHORT
+            else None
+        },
+    )
+
+
+def _question(
+    reader: EntryPointReader,
+    facts: EntryPointFacts,
+    purposes: Mapping[str, str],
+    glossary: GlossaryNote,
+    system: str,
+    options: DescribeOptions,
+) -> Question[EntryAnswer]:
+    """A short text: one question with as much of the facts as fits."""
+    source = facts.source
     overhead = len(system) + len(ENTRY_PROMPT_TEMPLATE) + len(glossary.text)
     budget = budget_chars(options.num_ctx, ENTRY_NUM_PREDICT, overhead)
     sent, prompt_facts, shortened = facts, "", False
@@ -388,13 +481,8 @@ def _job(
     # More steps need a longer answer, but only the room the facts leave free is used for it.
     more_steps = STEP_TOKENS * (step_range(sent.calls)[1] - MAX_STEPS)
     spare = max(budget - len(prompt_facts), 0) // CHARS_PER_TOKEN
-    return DraftJob(
-        key=f"{ENTRY_PREFIX}{source.name}",
-        package=source.package,
-        path=entry_doc_path(options.docs_dir, source.package, source.name),
-        facts=hashed,
+    return Question(
         prompt_facts=prompt_facts,
-        block=facts_block(facts),
         system=system,
         template=entry_template(sent.calls),
         spec=replace(ENTRY_SPEC, num_predict=ENTRY_NUM_PREDICT + min(more_steps, spare)),
@@ -405,13 +493,17 @@ def _job(
     )
 
 
-def _purposes(docs: Mapping[str, ServiceDoc]) -> dict[str, str]:
-    """Purpose lines of the described services; an unverified draft is no context."""
+def _verified(docs: Mapping[str, ServiceDoc]) -> dict[str, ServiceDoc]:
+    """The descriptions that may serve as context: an unverified draft does not."""
     return {
-        name: line
+        name: doc
         for name, doc in docs.items()
-        if not doc.unverified_names and not doc.unverified_flow and (line := doc.purpose_line())
+        if not doc.unverified_names and not doc.unverified_flow
     }
+
+
+def _purposes(docs: Mapping[str, ServiceDoc]) -> dict[str, str]:
+    return {name: line for name, doc in docs.items() if (line := doc.purpose_line())}
 
 
 def load_entry_docs(
@@ -440,7 +532,7 @@ def entry_states(
     for name, source in reader.sources.items():
         doc = docs.get(name)
         states[f"{ENTRY_PREFIX}{name}"] = (
-            doc.state(facts_hash(hashed_facts(reader.read(source))))
+            doc.state(facts_hash(hashed_facts(facts_behind(reader, source, doc))))
             if doc is not None
             else DocState.MISSING
         )

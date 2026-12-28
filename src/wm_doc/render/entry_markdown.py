@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
-from wm_doc.entrypoint_docs import hashed_facts
+from wm_doc.entrypoint_docs import facts_behind, hashed_facts
 from wm_doc.entrypoints import EntryPointFacts, EntryPointReader, EntryPointSource
 from wm_doc.render.package_markdown import package_page_filenames
 from wm_doc.render.service_markdown import doc_badge, doc_body
@@ -158,8 +158,8 @@ def write_entry_point_markdown(
     if sources:
         directory.mkdir(parents=True, exist_ok=True)
     for name, source in sources.items():
-        facts = reader.read(source)
         doc = docs.get(name)
+        facts = facts_behind(reader, source, doc)
         if doc is not None:  # say at once when the packages changed since the file was written
             doc = replace(doc, current_facts_hash=facts_hash(hashed_facts(facts)))
         paths[name] = directory / filenames[name]

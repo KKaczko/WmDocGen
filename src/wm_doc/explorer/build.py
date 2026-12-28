@@ -34,6 +34,7 @@ from wm_doc.effects import (
     without_literals,
 )
 from wm_doc.effects import EntryPoint as ServiceEntryPoint
+from wm_doc.entrypoint_docs import facts_behind
 from wm_doc.entrypoints import EntryPointReader, EntryPointSource
 from wm_doc.explorer.contract import (
     AdapterInfo,
@@ -532,7 +533,7 @@ def build_bundle(inputs: ExplorerInputs, options: ExplorerOptions) -> ExplorerBu
                             for line in section.lines
                         ],
                     )
-                    for section in reader.read(source).sections
+                    for section in facts_behind(reader, source, described).sections
                 ],
             )
         )

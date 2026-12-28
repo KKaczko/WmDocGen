@@ -37,7 +37,7 @@ from wm_doc.describer import (
     open_session,
     system_prompt,
 )
-from wm_doc.drafting import DraftJob, budget_chars, write_draft
+from wm_doc.drafting import Basis, DraftJob, Question, budget_chars, write_draft
 from wm_doc.effects import ServiceFacts, compute_service_facts, entry_markers
 from wm_doc.glossary import GlossaryNote
 from wm_doc.ir import AnalysisResult, FlowService, ServiceType
@@ -555,7 +555,7 @@ def describe_overviews(
         if progress is not None:
             progress(len(results), total, result)
 
-    jobs: list[DraftJob[OverviewNarrative]] = []
+    jobs: list[DraftJob] = []
     for name in wanted:
         package_facts = package_facts_text(summaries[name])
         glossary = options.glossary.note(package_facts)
@@ -612,21 +612,24 @@ def _job(
     prompt_facts: str,
     glossary: GlossaryNote,
     options: DescribeOptions,
-) -> DraftJob[OverviewNarrative]:
+) -> DraftJob:
     server = kind == "server"
-    return DraftJob(
-        key=key,
-        package=package,
-        path=path,
-        facts=facts,
+    question = Question(
         prompt_facts=prompt_facts,
-        block=facts_markdown_block(kind, facts),
         system=system_prompt(OVERVIEW_SYSTEM_PROMPT, options.instructions),
         template=SERVER_PROMPT_TEMPLATE if server else PACKAGE_PROMPT_TEMPLATE,
         spec=SERVER_SPEC if server else PACKAGE_SPEC,
         finish=lambda narrative: narrative,
         shortened="left out to fit the context window" in prompt_facts,
         glossary=glossary,
+    )
+    return DraftJob(
+        key=key,
+        package=package,
+        path=path,
+        basis=Basis(facts, facts_markdown_block(kind, facts), glossary),
+        prompts=question.prompts,
+        write=question.write,
     )
 
 

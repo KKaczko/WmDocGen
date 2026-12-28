@@ -45,7 +45,13 @@ REJECTED_FORMAT = "wm-doc-rejected.v1"
 
 _HASH_LENGTH = 12
 # What shapes a description: reading the facts, building the prompts and checking the answers.
-DESCRIBE_MODULES = ("describer", "describe_parts", "entrypoint_docs", "overviews")
+DESCRIBE_MODULES = (
+    "describer",
+    "describe_parts",
+    "describe_chapters",
+    "entrypoint_docs",
+    "overviews",
+)
 
 
 class Need(StrEnum):

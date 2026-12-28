@@ -21,6 +21,7 @@ from wm_doc.describer import (
     DescribeResult,
     DescribeStats,
     DetailLevel,
+    TextLength,
     approve_docs,
     collect_states,
     current_facts_hashes,
@@ -32,6 +33,7 @@ from wm_doc.describer import (
 )
 from wm_doc.discovery import scan_path
 from wm_doc.effects import compute_service_facts
+from wm_doc.entry_tree import CHAPTER_CALLS
 from wm_doc.entrypoint_docs import describe_entry_points, entry_states, load_entry_docs
 from wm_doc.entrypoints import (
     EntryPointReader,
@@ -1161,7 +1163,8 @@ def _echo_generation_summary(
             else ""
         )
         + (
-            f"- large services described in parts: {stats.in_parts} ({stats.parts} parts"
+            f"- {'large services' if noun == 'services' else noun} described in parts: "
+            f"{stats.in_parts} ({stats.parts} parts"
             + (f", {stats.parts_by_tool} written by the tool" if stats.parts_by_tool else "")
             + ")\n"
             if stats.in_parts
@@ -1417,6 +1420,16 @@ def entrypoints(
     rejected: RejectedOption = False,
     dry_run: DryRunOption = False,
     keep_unverified: KeepUnverifiedOption = False,
+    length: Annotated[
+        TextLength | None,
+        typer.Option(
+            "--length",
+            help="How much to write. short: one request per entry point. long: chapter by "
+            "chapter, down to the deepest calls. auto: long for an entry point that runs more "
+            f"than {CHAPTER_CALLS} calls. Without this option an existing text keeps its "
+            "length, and a new one gets auto.",
+        ),
+    ] = None,
     instructions_file: InstructionsOption = None,
     glossary_file: GlossaryOption = None,
     config: ConfigOption = None,
@@ -1524,6 +1537,8 @@ def entrypoints(
                 regenerate=regenerate,
                 dry_run=dry_run,
                 keep_unverified=keep_unverified,
+                length=length,
+                rejected=rejected,
                 instructions=instructions,
                 glossary=glossary,
                 num_ctx=num_ctx,

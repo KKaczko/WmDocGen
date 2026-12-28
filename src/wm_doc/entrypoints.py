@@ -79,6 +79,11 @@ PROCESS_KIND = "declared process"
 DECLARED_KIND = "declared entry point"
 NO_PATTERNS = EntryPointConfig()
 TRIGGER_LIMIT = "Retries and error settings of the trigger itself are not read by wm-doc."
+LISTED_ONCE = " (its steps are listed once)"
+NOT_LISTED = " (its own calls are not listed)"
+UNKNOWN_TARGET = "a service whose name is computed at run time"
+NO_CALLS = "calls no other service that matters"
+NO_DECISION = "no decision that changes which services run"
 
 
 @dataclass(frozen=True)
@@ -106,6 +111,9 @@ class EntryPointSource:
 class FactLine:
     text: str  # Markdown inline text
     depth: int = 0
+
+
+TRIGGER_LINE = FactLine(TRIGGER_LIMIT[:1].lower() + TRIGGER_LIMIT[1:-1])
 
 
 @dataclass(frozen=True)
@@ -419,9 +427,11 @@ class EntryPointReader:
         walk = self._calls(source, limits, purposes or {})
         decisions, decision_lines = self._decisions(walk.services, limits)
         effects, hidden, several = self._effects(source)
-        failures, shows_errors = self._failures(source, walk.services)
+        failures, shows_errors = self.failures(walk.services)
+        if source.is_trigger:
+            failures += (TRIGGER_LINE,)
         sections = [EntrySection("arrival", "How work arrives", _lines(source.arrival))]
-        sections += self._data(source, limits)
+        sections += self.data_sections(source, limits)
         sections += [
             EntrySection("calls", "What runs, in order", tuple(walk.lines)),
             EntrySection("decisions", "Decisions", decision_lines),
@@ -445,7 +455,9 @@ class EntryPointReader:
 
     # data in and out ------------------------------------------------------------------------
 
-    def _data(self, source: EntryPointSource, limits: EntryLimits) -> list[EntrySection]:
+    def data_sections(
+        self, source: EntryPointSource, limits: EntryLimits
+    ) -> list[EntrySection]:
         incoming: list[FactLine] = []
         for handler in source.handlers:
             service = self.services.get(handler.service)
@@ -524,7 +536,7 @@ class EntryPointReader:
                 if service is None:
                     walk.lines.append(FactLine(f"`{name}`: outside the analysed packages"))
                     continue
-                walk.lines.append(FactLine(f"`{name}`{_purpose(name, purposes)}"))
+                walk.lines.append(FactLine(f"`{name}`{purpose_note(name, purposes)}"))
                 if name not in walk.services:
                     self._below(service, 1, depth, walk, purposes, frozenset(handlers))
             if len(walk.lines) <= limits.calls:
@@ -541,48 +553,57 @@ class EntryPointReader:
         purposes: Mapping[str, str],
         handlers: frozenset[str],
     ) -> None:
-        name = service.identity.full_name
-        walk.services.append(name)
-        targets = set(coverage_targets(service, self.facts))
-        resolved = {item.target_service: item.resolved for item in service.unique_dependencies}
-        logic = self.logic(name)
-        calls: list[tuple[str, str]] = []
-        if logic is None:
-            calls = [(call.target, "") for call in service.call_occurrences]
-        else:
-            calls = [
-                (call.target, plain_guard_text(logic, call.guard))
-                for call in logic.calls
-                if call.reach not in (Reach.UNREACHABLE, Reach.FAILURE_PATH)
-            ]
+        walk.services.append(service.identity.full_name)
         lines_before = len(walk.lines)
-        for target, when in dict.fromkeys(calls):
-            if target not in targets:
-                continue
-            note = call_annotation(
-                target, resolved.get(target, False), self._note, self._external_note
-            )
+        for target, when in self.calls_of(service):
             callee = self.services.get(target)
             again = callee is not None and (target in walk.services or target in handlers)
-            text = f"`{target}`" + (f", {when}" if when else "")
-            if callee is None or note != "no description available":
-                text += f": {note}"
-            else:
-                text += _purpose(target, purposes)
+            text = self.call_text(service, target, when, purposes)
             if again:
-                text += " (its steps are listed once)"
+                text += LISTED_ONCE
             walk.lines.append(FactLine(text, indent))
             if callee is None or again or callee.service_type is ServiceType.OPAQUE:
                 continue
             if depth > 0:
                 self._below(callee, indent + 1, depth - 1, walk, purposes, handlers)
             elif coverage_targets(callee, self.facts):
-                last = walk.lines[-1]
-                walk.lines[-1] = FactLine(f"{last.text} (its own calls are not listed)", last.depth)
-        if _calls_unknown_target(service):
-            walk.lines.append(FactLine("a service whose name is computed at run time", indent))
+                walk.lines[-1] = FactLine(text + NOT_LISTED, indent)
+        if calls_unknown_target(service):
+            walk.lines.append(FactLine(UNKNOWN_TARGET, indent))
         if len(walk.lines) == lines_before and indent == 1:
-            walk.lines.append(FactLine("calls no other service that matters", indent))
+            walk.lines.append(FactLine(NO_CALLS, indent))
+
+    def calls_of(self, service: FlowService) -> dict[tuple[str, str], tuple[str, ...]]:
+        """The calls of a service that matter, in order, without those that only follow a
+        failure: called service and condition -> the ids of the call occurrences."""
+        targets = set(coverage_targets(service, self.facts))
+        logic = self.logic(service.identity.full_name)
+        if logic is None:
+            calls = [(call.target, "", call.id) for call in service.call_occurrences]
+        else:
+            calls = [
+                (call.target, plain_guard_text(logic, call.guard), call.call_occurrence_id)
+                for call in logic.calls
+                if call.reach not in (Reach.UNREACHABLE, Reach.FAILURE_PATH)
+            ]
+        found: dict[tuple[str, str], tuple[str, ...]] = {}
+        for target, when, call_id in calls:
+            if target in targets:
+                found[target, when] = (*found.get((target, when), ()), call_id)
+        return found
+
+    def call_text(
+        self, service: FlowService, target: str, when: str, purposes: Mapping[str, str]
+    ) -> str:
+        """One call: the service, its condition, and what is known about it without its steps."""
+        resolved = {item.target_service: item.resolved for item in service.unique_dependencies}
+        note = call_annotation(
+            target, resolved.get(target, False), self._note, self._external_note
+        )
+        text = f"`{target}`" + (f", {when}" if when else "")
+        if target not in self.services or note != "no description available":
+            return f"{text}: {note}"
+        return text + purpose_note(target, purposes)
 
     def _note(self, target: str) -> str | None:
         """What a called adapter service does; other services are explained by their steps."""
@@ -597,40 +618,49 @@ class EntryPointReader:
     def _decisions(
         self, services: Sequence[str], limits: EntryLimits
     ) -> tuple[tuple[EntryDecision, ...], tuple[FactLine, ...]]:
-        found: list[tuple[str, FlowLogic, Decision]] = []
-        for name in services:
-            logic = self.logic(name)
-            if logic is not None:
-                found += [(name, logic, item) for item in self._deciding(name, logic)]
+        found = [(name, item) for name in services for item in self.deciding(name)]
         decisions: list[EntryDecision] = []
         lines: list[FactLine] = []
-        for number, (name, logic, decision) in enumerate(found[: limits.decisions], 1):
-            title = _decision_title(decision)
-            when = plain_guard_text(logic, decision.guard)
-            outcomes = [
-                f"{case_short(case)}: {self._outcome(name, logic, case)}"
-                for case in decision.cases
-                if case.unreachable_rule is None
-            ]
-            if decision.falls_through:
-                missing = ""
-                if decision.missing_fails and decision.switch is not None:
-                    missing = f"; a missing {code_span(decision.switch.text())} fails the step"
-                outcomes.append(f"no case matches: nothing runs{missing}")
-            key = f"{name}#{decision.id}"
-            decisions.append(EntryDecision(number, key, name, title, tuple(outcomes)))
-            head = f"decision {number}, in `{name}`: {title[:1].lower()}{title[1:]}"
-            lines.append(FactLine(head + (f", reached {when}" if when else "")))
-            lines += _cut([FactLine(text, 1) for text in outcomes], limits.cases, "case", 1)
+        for number, (name, decision) in enumerate(found[: limits.decisions], 1):
+            stated, stated_lines = self.decision_facts(number, name, decision, limits.cases)
+            decisions.append(stated)
+            lines += stated_lines
         hidden = len(found) - len(decisions)
         if hidden:
             lines.append(FactLine(f"{hidden} more decision(s), on the service pages"))
         if not found:
-            lines = [FactLine("no decision that changes which services run")]
+            lines = [FactLine(NO_DECISION)]
         return tuple(decisions), tuple(lines)
 
-    def _deciding(self, name: str, logic: FlowLogic) -> list[Decision]:
+    def decision_facts(
+        self, number: int, name: str, decision: Decision, max_cases: int
+    ) -> tuple[EntryDecision, list[FactLine]]:
+        """One decision of the service `name` under the number it has in the facts."""
+        logic = self.logic(name)
+        assert logic is not None  # only a FLOW has decisions
+        title = _decision_title(decision)
+        when = plain_guard_text(logic, decision.guard)
+        outcomes = [
+            f"{case_short(case)}: {self._outcome(name, logic, case)}"
+            for case in decision.cases
+            if case.unreachable_rule is None
+        ]
+        if decision.falls_through:
+            missing = ""
+            if decision.missing_fails and decision.switch is not None:
+                missing = f"; a missing {code_span(decision.switch.text())} fails the step"
+            outcomes.append(f"no case matches: nothing runs{missing}")
+        head = f"decision {number}, in `{name}`: {title[:1].lower()}{title[1:]}"
+        lines = [FactLine(head + (f", reached {when}" if when else ""))]
+        lines += _cut([FactLine(text, 1) for text in outcomes], max_cases, "case", 1)
+        key = f"{name}#{decision.id}"
+        return EntryDecision(number, key, name, title, tuple(outcomes)), lines
+
+    def deciding(self, name: str) -> list[Decision]:
         """Decisions whose cases differ in a call that matters or in how the flow ends."""
+        logic = self.logic(name)
+        if logic is None:
+            return []
         return [
             decision
             for decision in significant_decisions(logic)
@@ -687,19 +717,19 @@ class EntryPointReader:
             hidden += facts.hidden_effects
             for effect in facts.effects:
                 if effect.propagates:
-                    lines.setdefault(self._effect_text(handler.service, effect))
+                    lines.setdefault(self.effect_text(handler.service, effect))
         return [FactLine(text) for text in lines], hidden, len(source.handlers) > 1
 
-    def _effect_text(self, handler: str, effect: DataEffect) -> str:
-        doer = effect.via[-1] if effect.via else handler
+    def effect_text(self, service: str, effect: DataEffect) -> str:
+        """An effect listed for `service`, with the service below it that has the effect."""
+        doer = effect.via[-1] if effect.via else service
         shown = (effect.object, effect.where) if self.show_values else without_literals(effect)
         return f"{effect.action}: {shown[0]}, {shown[1]} (in `{doer}`)"
 
     # failures -------------------------------------------------------------------------------
 
-    def _failures(
-        self, source: EntryPointSource, services: Sequence[str]
-    ) -> tuple[tuple[FactLine, ...], bool]:
+    def failures(self, services: Sequence[str]) -> tuple[tuple[FactLine, ...], bool]:
+        """What the services do on an error, and whether any of them does something."""
         lines: list[FactLine] = []
         plain: list[str] = []
         unread: list[str] = []
@@ -728,8 +758,6 @@ class EntryPointReader:
             lines.append(
                 FactLine(f"error handling is not analysed in {_names(unread, MAX_SERVICES_NAMED)}")
             )
-        if source.is_trigger:
-            lines.append(FactLine(TRIGGER_LIMIT[:1].lower() + TRIGGER_LIMIT[1:-1]))
         return tuple(lines), shows
 
     def _failure_lines(self, name: str, logic: FlowLogic) -> list[str]:
@@ -782,7 +810,7 @@ def _names(names: Sequence[str], limit: int = MAX_SERVICES_NAMED) -> str:
     return shown + (f" and {len(names) - limit} more" if len(names) > limit else "")
 
 
-def _purpose(name: str, purposes: Mapping[str, str]) -> str:
+def purpose_note(name: str, purposes: Mapping[str, str]) -> str:
     purpose = purposes.get(name)
     return f" | purpose: {purpose}" if purpose else ""
 
@@ -817,7 +845,7 @@ def _handles_errors(target: str) -> bool:
     return effect is not None and effect.family is BuiltinFamily.ERROR_HANDLING
 
 
-def _calls_unknown_target(service: FlowService) -> bool:
+def calls_unknown_target(service: FlowService) -> bool:
     java = service.java_analysis
     return java is not None and any(
         not (item.canonical_target or item.declared_target)

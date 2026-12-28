@@ -55,6 +55,7 @@ ENTRY_SECTION_KEYS: dict[str, SectionKey] = {
     "What comes in": "comesIn",
     "What happens": "whatHappens",
     "Decisions": "decisions",
+    "Detailed flow": "detailedFlow",
     "Systems and data": "systemsAndData",
     "When something fails": "failures",
 }

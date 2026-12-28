@@ -264,6 +264,14 @@ def _own_effects(
     return _dedupe(effects)
 
 
+def platform_call_effect(service: FlowService, call_id: str, target: str) -> DataEffect | None:
+    """What one call of the platform service `target` does to data; None when nothing."""
+    effect = builtin_effect(target)
+    if effect is None or effect.data is None:
+        return None
+    return _platform_effect(service, call_id, effect)
+
+
 def _platform_effect(service: FlowService, call_id: str, effect: BuiltinEffect) -> DataEffect:
     spec = effect.data
     assert spec is not None

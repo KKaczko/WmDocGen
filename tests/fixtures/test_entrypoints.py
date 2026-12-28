@@ -29,7 +29,13 @@ from typer.testing import CliRunner
 
 from wm_doc.cli import app
 from wm_doc.config import ExtractionMode, load_config
-from wm_doc.describer import DescribeError, DescribeOptions, DescribeOutcome, approve_docs
+from wm_doc.describer import (
+    DescribeError,
+    DescribeOptions,
+    DescribeOutcome,
+    TextLength,
+    approve_docs,
+)
 from wm_doc.effects import compute_service_facts
 from wm_doc.entrypoint_docs import (
     CUT_NOTE,
@@ -331,7 +337,8 @@ def test_an_entry_point_with_many_calls_gets_more_steps(tmp_path: Path) -> None:
     package.service("orders.big:_post", *(invoke(f"ext.sys:call{i}") for i in range(40)))
     model = _many_steps(25)
 
-    describe_entry_points(package.analyze(), ["orders.big:_post"], model, _options(tmp_path))
+    options = _options(tmp_path, length=TextLength.SHORT)
+    describe_entry_points(package.analyze(), ["orders.big:_post"], model, options)
 
     doc = read_doc(entry_doc_path(tmp_path / "service-docs", "Orders", "orders.big:_post"))
     assert doc is not None
@@ -508,7 +515,10 @@ def test_long_facts_are_shortened_to_the_window(tmp_path: Path) -> None:
     model = FakeModel(_answer)
 
     results, _ = describe_entry_points(
-        analysis, ["orders.big:_post"], model, _options(tmp_path, num_ctx=4608)
+        analysis,
+        ["orders.big:_post"],
+        model,
+        _options(tmp_path, num_ctx=4608, length=TextLength.SHORT),
     )
 
     assert results[0].facts_shortened

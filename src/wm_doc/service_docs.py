@@ -66,6 +66,10 @@ HASH_LENGTH = 16
 UNVERIFIED_KEY = "unverified_names"
 # Front-matter key recording the `describe --detail` level a draft was written with.
 DETAIL_KEY = "detail"
+# Front-matter key recording how long a text is, when that was not left to the tool or the text
+# is in chapters: "short" or "long". A later run keeps it.
+LENGTH_KEY = "length"
+LONG = "long"
 # Front-matter key of the facts basis a file's hash uses; absent means basis 1.
 BASIS_KEY = "facts_basis"
 CURRENT_BASIS = 2
@@ -185,6 +189,11 @@ class ServiceDoc:
         return self.status is DocStatus.APPROVED or self.edited
 
     @property
+    def length(self) -> str:
+        """ "short", "long", or "" when the tool chose a short text."""
+        return str(self.extra_front_matter.get(LENGTH_KEY, ""))
+
+    @property
     def in_parts(self) -> bool:
         """True for the description of a large service, whose detailed flow is in parts."""
         return "\n### Part 1" in self.narrative
@@ -203,6 +212,10 @@ class ServiceDoc:
         if self.edited:
             return DocState.EDITED_STALE if changed else DocState.EDITED
         return DocState.DRAFT_STALE if changed else DocState.DRAFT
+
+    def section(self, heading: str) -> str:
+        """The text under a `## ` heading of the narrative; "" when there is none."""
+        return _section(self.narrative, heading)
 
     def purpose_line(self) -> str | None:
         """First sentence of the Purpose section, used as context for callers' prompts."""

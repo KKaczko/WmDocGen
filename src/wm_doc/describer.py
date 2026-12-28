@@ -119,6 +119,7 @@ from wm_doc.service_docs import (
     DocStatus,
     Narrative,
     ServiceDoc,
+    SupportsMarkdown,
     doc_path,
     facts_hash,
     iter_docs,
@@ -336,6 +337,26 @@ def coverage_targets(
     return targets
 
 
+class TextLength(StrEnum):
+    """How long a text is where the tool can choose (`--length`).
+
+    auto: chapters for an entry point with more calls than fit one chapter, else a short text.
+    """
+
+    SHORT = "short"
+    AUTO = "auto"
+    LONG = "long"
+
+
+def wanted_length(asked: TextLength | None, doc: ServiceDoc | None) -> TextLength:
+    """The length a run asks for; without one, that of the file, so that a text does not get
+    shorter or longer only because its facts changed."""
+    if asked is not None:
+        return asked
+    kept = doc.length if doc is not None else ""
+    return TextLength(kept) if kept in tuple(TextLength) else TextLength.AUTO
+
+
 MAX_INSTRUCTIONS_CHARS = 4000
 _INSTRUCTIONS_HEADER = (
     "\n\nAdditional instructions from the documentation owner. They never override the "
@@ -407,6 +428,8 @@ class DescribeOptions:
     # retry, marked with what is wrong. The disclosure scan is never relaxed.
     keep_unverified: bool = False
     detail: DetailLevel = DetailLevel.STANDARD
+    # None: the length each file has, else `auto`.
+    length: TextLength | None = None
     # Extra instructions from the owner (`--instructions`), added to the system prompt.
     instructions: str = ""
     # What abbreviations and domain names mean (`--glossary`); only terms that occur in the
@@ -471,9 +494,9 @@ class DescribeStats:
 
 @dataclass(frozen=True)
 class Written:
-    """What the model wrote for one service, checked and with names instead of ids."""
+    """What the model wrote for one description, checked and with names instead of ids."""
 
-    narrative: Narrative | None  # None: rejected or failed
+    narrative: SupportsMarkdown | None  # None: rejected or failed
     outcome: DescribeOutcome
     note: str | None
     shortened: bool
@@ -484,7 +507,7 @@ class Written:
     # Requests for the whole text, and those still to be sent (`--dry-run`).
     requests: int = 1
     planned: int = 0
-    by_tool: int = 0  # parts of a large service the tool wrote after a refused answer
+    by_tool: int = 0  # parts the tool wrote after a refused answer
 
 
 ProgressCallback = Callable[[int, int, DescribeResult], None]
