@@ -405,6 +405,17 @@ def test_an_older_draft_is_not_rewritten_for_glossary_terms_deeper_down(
     assert result.outcome is DescribeOutcome.UNCHANGED and not model.requests
 
 
+def test_a_clean_generation_of_another_length_is_another_one(
+    analysis: AnalysisResult, tmp_path: Path
+) -> None:
+    _run(analysis, tmp_path, regenerate=True, length=TextLength.SHORT)
+
+    result, _model = _run(analysis, tmp_path, regenerate=True, length=TextLength.LONG)
+
+    assert result.outcome is DescribeOutcome.GENERATED
+    assert "### Part 4" in _doc(tmp_path).narrative
+
+
 @pytest.mark.parametrize("reviewed", ["approved", "edited"])
 def test_reviewed_texts_are_never_rewritten(
     analysis: AnalysisResult, tmp_path: Path, reviewed: str

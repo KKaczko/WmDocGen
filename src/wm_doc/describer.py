@@ -113,6 +113,8 @@ from wm_doc.service_docs import (
     BASIS_KEY,
     CURRENT_BASIS,
     DETAIL_KEY,
+    LENGTH_KEY,
+    LONG,
     UNVERIFIED_FLOW_KEY,
     UNVERIFIED_KEY,
     DocState,
@@ -340,7 +342,8 @@ def coverage_targets(
 class TextLength(StrEnum):
     """How long a text is where the tool can choose (`--length`).
 
-    auto: chapters for an entry point with more calls than fit one chapter, else a short text.
+    Entry points: long means chapter by chapter, auto does that for one with more calls than fit
+    one chapter. Services: long means a paragraph for each part of a large service.
     """
 
     SHORT = "short"
@@ -567,7 +570,8 @@ def open_session(provider: ModelProvider, options: DescribeOptions) -> ModelSess
             raise
         checked = False
     # Only descriptions of services have a detail level.
-    generation = generation_id(options.model, options.detail.value, options.instructions)
+    length = options.length.value if options.length is not None else ""
+    generation = generation_id(options.model, options.detail.value, options.instructions, length)
     session = ModelSession(
         provider,
         model=options.model,
@@ -1290,7 +1294,7 @@ class _Run:
         self.stats = session.stats
         self.generated: dict[str, str] = {}
         self.planned: set[str] = set()  # `--dry-run`: services that would get a new text
-        self._recipes: dict[tuple[str, bool], Recipe] = {}
+        self._recipes: dict[tuple[str, bool, bool], Recipe] = {}
         self.lock = session.lock
         # Description files as they were before this run. Reading them up front keeps the
         # prompts independent of the order in which parallel requests finish.
@@ -1373,7 +1377,8 @@ class _Run:
         current_hash = hashes[CURRENT_BASIS if basis >= CURRENT_BASIS else 1]
         upgrade_hash = hashes[CURRENT_BASIS] if basis < CURRENT_BASIS else ""
 
-        recipe = self.recipe(service, logic)
+        long = wanted_length(self.options.length, existing) is TextLength.LONG
+        recipe = self.recipe(service, logic, long=long)
         need = draft_need(
             existing,
             current_hash,
@@ -1420,6 +1425,7 @@ class _Run:
             logic,
             glossary,
             deterministic,
+            long=long,
             keep_unverified=keep_unverified,
             ask_again=keep_unverified and not marked,
         )
@@ -1474,6 +1480,9 @@ class _Run:
         if glossary.text:
             extra[GLOSSARY_KEY] = glossary.hash
         extra[BASIS_KEY] = CURRENT_BASIS
+        extra.pop(LENGTH_KEY, None)
+        if long and doc.in_parts:
+            extra[LENGTH_KEY] = LONG
         mark_written(
             extra,
             recipe,
@@ -1519,7 +1528,9 @@ class _Run:
                 self.generated[name] = line  # as the real run would hand it to the callers
         return DescribeResult(name, outcome, None, need.value, written.shortened)
 
-    def recipe(self, service: FlowService, logic: FlowLogic | None) -> Recipe:
+    def recipe(
+        self, service: FlowService, logic: FlowLogic | None, *, long: bool = False
+    ) -> Recipe:
         """What a draft of this service would be written with; see `refresh.Recipe`."""
         from wm_doc.describe_parts import parts_prompt_hash
 
@@ -1527,17 +1538,17 @@ class _Run:
         template = prompt_template(service, detail)
         divisible = _uses_flow(service, logic, detail)
         with self.lock:
-            found = self._recipes.get((template, divisible))
+            found = self._recipes.get((template, divisible, long))
         if found is None:
             system = system_prompt(SYSTEM_PROMPT, self.options.instructions)
             found = Recipe(
                 self.options.model,
                 detail.value,
                 DESCRIBE_SPECS[detail].prompt_hash(system, template),
-                parts_prompt_hash(detail, system) if divisible else "",
+                parts_prompt_hash(detail, system, long=long) if divisible else "",
             )
             with self.lock:
-                self._recipes[template, divisible] = found
+                self._recipes[template, divisible, long] = found
         return found
 
     def _write(
@@ -1548,6 +1559,7 @@ class _Run:
         glossary: GlossaryNote,
         deterministic: str,
         *,
+        long: bool,
         keep_unverified: bool,
         ask_again: bool,
     ) -> Written:
@@ -1609,6 +1621,7 @@ class _Run:
                 limits=limits,
                 keep_unverified=keep_unverified,
                 ask_again=ask_again,
+                long=long,
             )
             plan = plan_parts(job, self.options.num_ctx)
             if plan is not None:

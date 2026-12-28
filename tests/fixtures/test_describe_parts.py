@@ -12,18 +12,23 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from describe_answers import call_id, flow_items, item, prompt_calls
 from fake_model import FakeModel
 from flowxml import FlowPackage, branch, case, invoke
 from largeflow import SUBJECT, large_package
+from typer.testing import CliRunner
 
+from wm_doc.cli import app
 from wm_doc.config import load_config
+from wm_doc.describe_parts import parts_prompt_hash
 from wm_doc.describer import (
     DescribeOptions,
     DescribeOutcome,
     DescribeResult,
     DescribeStats,
     DetailLevel,
+    TextLength,
     coverage_targets,
     describe_services,
 )
@@ -567,3 +572,132 @@ def test_a_stronger_model_writes_the_parts_the_usual_one_failed_at(tmp_path: Pat
     provider, result = setup.describe(model="strong", rejected=True)
     assert result.outcome is DescribeOutcome.GENERATED and provider.requests
     assert TOOL_SUMMARY not in setup.narrative()
+
+
+# --- a paragraph per part (`--length long`) -------------------------------------------------
+
+PARAGRAPH_ASKED = "- summary: a paragraph of three to six sentences"
+SENTENCE = "It reads the invoice, checks its kind and hands the status to the next step. "
+
+
+def long_answer(prompt: str) -> Payload:
+    payload = good(prompt)
+    if PARAGRAPH_ASKED in prompt:
+        payload["summary"] = f"Runs the calls of group {part_number(prompt)}. " + SENTENCE * 9
+    return payload
+
+
+def front_matter(setup: Setup) -> dict[str, Any]:
+    found: dict[str, Any] = yaml.safe_load(setup.text().split("---")[1])
+    return found
+
+
+def test_a_long_text_has_a_paragraph_for_every_part(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+
+    provider, result = setup.describe(long_answer, length=TextLength.LONG)
+
+    assert result.outcome is DescribeOutcome.GENERATED
+    parts = [prompt for prompt in provider.prompts if part_number(prompt) is not None]
+    assert len(parts) == len(provider.prompts) - 1 > 2
+    assert all(PARAGRAPH_ASKED in prompt for prompt in parts)
+    assert setup.narrative().count(SENTENCE.strip()) == 9 * len(parts)
+    assert front_matter(setup)["length"] == "long"
+    # Later parts get the short version, so that more of the earlier parts fit.
+    context = next(line for line in parts[1].splitlines() if line.startswith("  part 1, Group 1:"))
+    assert len(context) < 450
+
+
+def test_other_runs_ask_the_same_questions_as_before(tmp_path: Path) -> None:
+    """The prompts of a large service without `--length long`, frozen: a change here makes every
+    draft of a large service older."""
+    assert {level.value: parts_prompt_hash(level, "system") for level in DetailLevel} == {
+        "brief": "08eb32637b3f",
+        "standard": "3d5962b1339d",
+        "thorough": "fe4190ac1ec8",
+        "deep": "19669f953be5",
+    }
+    setup = Setup(tmp_path)
+    provider, _result = setup.describe(length=TextLength.AUTO)
+    assert not any(PARAGRAPH_ASKED in prompt for prompt in provider.prompts)
+    assert "length" not in front_matter(setup)
+
+
+def test_the_file_keeps_its_length(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    setup.describe(long_answer, length=TextLength.LONG)
+
+    # Neither a normal run nor `--update-drafts` takes a long text for an older one.
+    provider, result = setup.describe(long_answer, update_drafts=True)
+    assert result.outcome is DescribeOutcome.UNCHANGED and provider.requests == []
+    provider, result = setup.describe(long_answer, redo_drafts=True, refresh=True)
+    assert result.outcome is DescribeOutcome.GENERATED
+    assert PARAGRAPH_ASKED in provider.prompts[0]
+    assert front_matter(setup)["length"] == "long"
+
+    provider, _result = setup.describe(update_drafts=True, length=TextLength.AUTO)
+    assert not any(PARAGRAPH_ASKED in prompt for prompt in provider.prompts)
+    assert "length" not in front_matter(setup)
+
+
+def test_an_existing_draft_gets_longer_only_on_request(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    setup.describe()
+
+    provider, result = setup.describe(long_answer, length=TextLength.LONG)
+    assert result.outcome is DescribeOutcome.UNCHANGED and provider.requests == []
+    assert setup.stats.older == 1
+
+    _provider, result = setup.describe(long_answer, length=TextLength.LONG, update_drafts=True)
+    assert result.outcome is DescribeOutcome.GENERATED
+    assert SENTENCE.strip() in setup.narrative()
+
+
+def test_an_ordinary_service_has_no_length(tmp_path: Path) -> None:
+    pkg = FlowPackage(tmp_path / "packages", "Billing")
+    pkg.service(SUBJECT, *(invoke(f"x.api:step{index}") for index in range(5)))
+    setup = Setup(tmp_path, pkg)
+
+    def answer(prompt: str) -> Payload:
+        return {**WHOLE, "detailed_steps": flow_items(prompt)}
+
+    first, _result = setup.describe(answer)
+    options = {"length": TextLength.LONG, "update_drafts": True}
+    again, result = setup.describe(answer, **options)
+    assert result.outcome is DescribeOutcome.UNCHANGED and again.requests == []
+    assert setup.stats.older == 0
+
+    again, _result = setup.describe(answer, length=TextLength.LONG, redo_drafts=True, refresh=True)
+    assert again.prompts == first.prompts
+    assert "length" not in front_matter(setup)
+
+
+def test_a_clean_generation_of_another_length_is_another_one(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    setup.describe(regenerate=True)
+
+    _provider, result = setup.describe(long_answer, regenerate=True, length=TextLength.LONG)
+    assert result.outcome is DescribeOutcome.GENERATED
+    assert SENTENCE.strip() in setup.narrative()
+
+    provider, result = setup.describe(long_answer, regenerate=True, length=TextLength.LONG)
+    assert result.outcome is DescribeOutcome.UNCHANGED and provider.requests == []
+
+
+def test_the_describe_command_has_a_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = Setup(tmp_path)
+    model = FakeModel(long_answer)
+    monkeypatch.setattr("wm_doc.cli.DESCRIBE_PROVIDER_FACTORY", lambda *a, **k: model)
+    command = ["describe", str(setup.root), "--model", "m", "--no-cache", "--service", SUBJECT]
+    command += ["--docs-dir", str(setup.docs), "--length", "long"]
+
+    refused = CliRunner().invoke(app, [*command, "--detail", "brief"])
+    assert refused.exit_code == 2
+    assert "--length long needs a detailed flow" in refused.output
+    assert model.requests == []
+
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == 0, result.output
+    assert SENTENCE.strip() in setup.narrative()

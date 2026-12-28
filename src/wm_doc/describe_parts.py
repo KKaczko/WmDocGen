@@ -12,6 +12,9 @@ local model: it skips calls and mixes up conditions. Such a flow is described li
 3. One request for the whole service, from the parts as described, the callers and the data it
    touches: purpose, usage, main steps, error handling and the Designer comment.
 
+With `--length long` the summary of a part is a paragraph instead of one or two sentences;
+everything else stays the same.
+
 A part whose answer fails the checks after the retry is written by the tool from the control
 model instead, and says so, so one bad answer does not lose the others. Each accepted answer
 is cached on its own; a run that failed halfway continues where it stopped.
@@ -78,6 +81,7 @@ PART_PROMPT_VERSION = "service-part-prompt.v1"
 WHOLE_PROMPT_VERSION = "service-whole-prompt.v1"
 
 MAX_HEADING_CHARS = 80
+MAX_LONG_SUMMARY_CHARS = 1_500  # with `--length long`
 MAX_EARLIER_CHARS = 3_000  # summaries of earlier parts in a part's prompt
 MAX_RETURNED_CHARS = 2_000  # outputs of earlier calls in a part's prompt
 MIN_STEP_CHARS = 1_500
@@ -106,6 +110,17 @@ PART_PROMPT_TEMPLATE = (
     "steps can use. Start with a verb.\n"
     + DETAILED_STEPS_INSTRUCTION.replace("the whole flow", "the steps of this part").rstrip()
 )
+_SHORT_SUMMARY = (
+    "- summary: one or two sentences saying what this part does and which of its results later "
+    "steps can use. Start with a verb.\n"
+)
+_LONG_SUMMARY = (
+    "- summary: a paragraph of three to six sentences on what this part does: which data it "
+    "works on and where that comes from, what the called services do with it, what the "
+    "conditions lead to, and which results later steps can use. The first sentence must say on "
+    "its own what the part does; start it with a verb.\n"
+)
+LONG_PART_PROMPT_TEMPLATE = PART_PROMPT_TEMPLATE.replace(_SHORT_SUMMARY, _LONG_SUMMARY)
 WHOLE_PROMPT_TEMPLATE = BRIEF_PROMPT_TEMPLATE.replace(
     "Return JSON with",
     "This service is large: its steps were described part by part, and the facts contain those "
@@ -133,6 +148,11 @@ class PartsJob:
     limits: DescribeFieldLimits
     keep_unverified: bool
     ask_again: bool  # see `AnswerSpec.ask`
+    long: bool = False  # a paragraph per part
+
+    @property
+    def part_template(self) -> str:
+        return LONG_PART_PROMPT_TEMPLATE if self.long else PART_PROMPT_TEMPLATE
 
 
 @dataclass(frozen=True)
@@ -217,9 +237,10 @@ def whole_spec(detail: DetailLevel) -> AnswerSpec[DescribeAnswer]:
     )
 
 
-def parts_prompt_hash(detail: DetailLevel, system: str) -> str:
+def parts_prompt_hash(detail: DetailLevel, system: str, *, long: bool = False) -> str:
     """What the requests for a large service say besides the facts; see `refresh.Recipe`."""
-    part = part_spec(detail).prompt_hash(system, PART_PROMPT_TEMPLATE)
+    template = LONG_PART_PROMPT_TEMPLATE if long else PART_PROMPT_TEMPLATE
+    part = part_spec(detail).prompt_hash(system, template)
     return short_hash(part, whole_spec(detail).prompt_hash(system, WHOLE_PROMPT_TEMPLATE))
 
 
@@ -228,7 +249,7 @@ def parts_prompt_hash(detail: DetailLevel, system: str) -> str:
 
 def plan_parts(job: PartsJob, num_ctx: int) -> PartsPlan | None:
     """How to split the flow, or None when it makes a single part."""
-    budget = _budget(job, num_ctx, part_spec(job.detail).num_predict, PART_PROMPT_TEMPLATE)
+    budget = _budget(job, num_ctx, part_spec(job.detail).num_predict, job.part_template)
     head = cut_lines("\n".join(service_header(job.service)), max(budget // 6, 600))
     decisions = min(len(decisions_block(job.logic)), budget // 5)
     reserved = len(head) + _earlier_chars(budget) + _returned_chars(budget) + decisions
@@ -374,7 +395,7 @@ def _write_part(
 
     answer, cached, (outcome, note, reason) = part_spec(job.detail).ask(
         session,
-        _messages(job, PART_PROMPT_TEMPLATE, facts),
+        _messages(job, job.part_template, facts),
         facts,
         keep_unverified=job.keep_unverified,
         ask_again=job.ask_again,
@@ -405,9 +426,11 @@ def _write_part(
         if wrong or not _about_other_parts(item, job.logic, part)
     ]
     heading = clean_text(name(answer.heading), MAX_HEADING_CHARS)
+    # Later prompts always get the short form, so that more of the earlier parts fit.
     summary = clean_text(name(answer.summary), job.limits.limit("purpose"))
+    text = clean_text(name(answer.summary), MAX_LONG_SUMMARY_CHARS) if job.long else summary
     steps = item_texts(items, job.logic, join=not wrong)
-    done.parts.append(NarrativePart(heading, summary, steps))
+    done.parts.append(NarrativePart(heading, text, steps))
     done.context.append(f"  part {number}, {heading or 'next steps'}: {summary}")
     return outcome, note
 

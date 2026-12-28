@@ -946,6 +946,15 @@ def describe(
     dry_run: DryRunOption = False,
     keep_unverified: KeepUnverifiedOption = False,
     detail: DetailOption = DetailLevel.STANDARD,
+    length: Annotated[
+        TextLength | None,
+        typer.Option(
+            "--length",
+            help="long: a paragraph for each part of a large service, which is described in "
+            "parts; other services stay as --detail says. short and auto: one or two sentences "
+            "per part. Without this option an existing text keeps its length.",
+        ),
+    ] = None,
     instructions_file: InstructionsOption = None,
     glossary_file: GlossaryOption = None,
     config: ConfigOption = None,
@@ -975,6 +984,13 @@ def describe(
         typer.echo("DESCRIBE_INPUT_INVALID: --model must not be blank.", err=True)
         raise typer.Exit(code=2)
     _check_run_or_exit("DESCRIBE", redo_drafts, update_drafts, regenerate)
+    if length is TextLength.LONG and detail is DetailLevel.BRIEF:
+        typer.echo(
+            "DESCRIBE_INPUT_INVALID: --length long needs a detailed flow, which --detail brief "
+            "leaves out.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
     selectors = sum(
         1 for chosen in (bool(service), namespace is not None, package is not None, all_services)
         if chosen
@@ -1043,6 +1059,7 @@ def describe(
                 dry_run=dry_run,
                 rejected=rejected,
                 keep_unverified=keep_unverified,
+                length=length,
                 detail=detail,
                 instructions=instructions,
                 glossary=glossary,

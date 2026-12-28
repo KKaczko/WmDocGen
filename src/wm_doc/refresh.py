@@ -7,7 +7,7 @@ draft kept although it failed the checks, or other glossary meanings. Two wider 
   or prompts (:class:`Recipe`). Answers in the cache still count.
 - `--regenerate` writes every unedited draft again with new answers, once per
   :func:`generation_id`: the same command continues an interrupted run, and does nothing when it
-  is complete. An updated wm-doc, model, detail level or instructions start a new generation.
+  is complete. An updated wm-doc, model, detail level, length or instructions start a new one.
 
 Approved and edited texts are never written again, and an answer that fails the checks never
 replaces a draft that passed them while the service is unchanged (:func:`is_good`).
@@ -109,9 +109,9 @@ def checks_version() -> str:
     return code_fingerprint(*DESCRIBE_MODULES)
 
 
-def generation_id(model: str, detail: str, instructions: str) -> str:
+def generation_id(model: str, detail: str, instructions: str, length: str = "") -> str:
     """Names one clean generation; the same inputs and the same wm-doc give the same name."""
-    return short_hash(checks_version(), model, detail, instructions)
+    return short_hash(checks_version(), model, detail, instructions, length)
 
 
 def is_good(doc: ServiceDoc | None, current_hash: str) -> bool:
