@@ -137,6 +137,7 @@ class EntryPointFacts:
     services: tuple[str, ...]  # analysed services whose steps are included, in call order
     touches_data: bool
     shows_errors: bool  # some analysed flow does something when a step fails
+    calls: int = 0  # calls listed below the handlers
 
     def text(self) -> str:
         """Plain text for a prompt and for the facts hash."""
@@ -439,6 +440,7 @@ class EntryPointReader:
             services=tuple(walk.services),
             touches_data=bool(effects),
             shows_errors=shows_errors,
+            calls=sum(1 for line in walk.lines if line.depth and line.text.startswith("`")),
         )
 
     # data in and out ------------------------------------------------------------------------

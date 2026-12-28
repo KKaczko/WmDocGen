@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -56,10 +56,14 @@ from wm_doc.service_docs import (
     load_service_docs,
     read_doc,
 )
+from wm_doc.summarizer import CHARS_PER_TOKEN
 
 ENTRY_PROMPT_VERSION = "entrypoint-prompt.v1"
 ENTRY_NUM_PREDICT = 3072
+FEW_CALLS = 20  # up to this many calls the steps asked for stay the same
 MAX_STEPS = 12
+MOST_STEPS = 25  # asked for, however many calls there are
+STEP_TOKENS = 100  # room in the answer for each step beyond MAX_STEPS
 MAX_STEP_CHARS = 300
 MAX_DECISION_CHARS = 500
 ENTRY_FIELD_LIMITS = {"purpose": 700, "comes_in": 700, "systems": 900, "errors": 900}
@@ -108,7 +112,7 @@ ENTRY_PROMPT_TEMPLATE = (
     "- purpose: one to three sentences on what this entry point is for: what arrives and what "
     "comes of it.\n"
     "- comes_in: one to three sentences on how the work arrives and which data it brings.\n"
-    "- steps: three to ten short items in the order of the facts, what happens to the data and "
+    "- steps: {steps} short items in the order of the facts, what happens to the data and "
     "which service does it. Say when a step runs only under a condition.\n"
     "- decisions: one item for each numbered decision in the facts, with its number and one to "
     "three sentences on what each case leads to; an empty list when there are none.\n"
@@ -119,9 +123,21 @@ ENTRY_PROMPT_TEMPLATE = (
 )
 
 
+def step_range(calls: int) -> tuple[str, int]:
+    """How many steps to ask for, in words, and how many to keep: slightly more."""
+    if calls <= FEW_CALLS:
+        return "three to ten", MAX_STEPS
+    most = min(calls // 2, MOST_STEPS)
+    return f"{most // 2} to {most}", most + 2
+
+
+def entry_template(calls: int) -> str:
+    return ENTRY_PROMPT_TEMPLATE.replace("{steps}", step_range(calls)[0])
+
+
 @dataclass(frozen=True)
 class EntryAnswer:
-    """What the model wrote."""
+    """What the model wrote, all of it: the checks also cover steps that are left out later."""
 
     purpose: str
     comes_in: str
@@ -180,7 +196,7 @@ def answer_from_payload(payload: Any) -> EntryAnswer | None:
     return EntryAnswer(
         purpose=texts["purpose"],
         comes_in=texts["comes_in"],
-        steps=tuple(item for item in cleaned if _has_words(item))[:MAX_STEPS],
+        steps=tuple(item for item in cleaned if _has_words(item)),
         decisions=tuple(sorted(found.items())),
         systems=texts["systems"],
         errors=texts["errors"],
@@ -277,10 +293,14 @@ def complete_answer(
     errors = answer.errors if facts.shows_errors and answer.errors else NO_ERRORS
     if facts.source.is_trigger:
         errors += f" {TRIGGER_LIMIT}"
+    _asked, most = step_range(sent.calls)
+    steps = answer.steps[:most]
+    if left_out := len(answer.steps) - len(steps):
+        steps = (*steps, f"... and {left_out} more step(s)")
     return EntryNarrative(
         purpose=answer.purpose,
         comes_in=answer.comes_in or f"{facts.source.kind}: {facts.source.label}.",
-        steps=answer.steps,
+        steps=steps,
         decisions=decisions,
         systems=answer.systems if facts.touches_data and answer.systems else NO_SYSTEMS,
         errors=errors,
@@ -365,6 +385,9 @@ def _job(
     else:
         cut = prompt_facts[: budget - len(CUT_NOTE)].rsplit("\n", 1)[0]
         prompt_facts = f"{cut}\n{CUT_NOTE}"
+    # More steps need a longer answer, but only the room the facts leave free is used for it.
+    more_steps = STEP_TOKENS * (step_range(sent.calls)[1] - MAX_STEPS)
+    spare = max(budget - len(prompt_facts), 0) // CHARS_PER_TOKEN
     return DraftJob(
         key=f"{ENTRY_PREFIX}{source.name}",
         package=source.package,
@@ -373,8 +396,8 @@ def _job(
         prompt_facts=prompt_facts,
         block=facts_block(facts),
         system=system,
-        template=ENTRY_PROMPT_TEMPLATE,
-        spec=ENTRY_SPEC,
+        template=entry_template(sent.calls),
+        spec=replace(ENTRY_SPEC, num_predict=ENTRY_NUM_PREDICT + min(more_steps, spare)),
         finish=lambda answer: complete_answer(answer, facts, sent),
         shortened=shortened,
         glossary=glossary,

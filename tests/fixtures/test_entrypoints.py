@@ -310,6 +310,36 @@ def test_a_file_is_written_with_text_and_facts(analysis: AnalysisResult, tmp_pat
     assert doc is not None and doc.purpose_line() == "Handles order status messages."
 
 
+def _many_steps(count: int) -> FakeModel:
+    steps = [f"Step {index} happens." for index in range(1, count + 1)]
+    return FakeModel(lambda prompt: {**_answer(prompt), "steps": steps})
+
+
+def test_steps_left_out_are_counted(analysis: AnalysisResult, tmp_path: Path) -> None:
+    model = _many_steps(25)
+
+    describe_entry_points(analysis, [JMS], model, _options(tmp_path))
+
+    doc = read_doc(entry_doc_path(tmp_path / "service-docs", "Orders", JMS))
+    assert doc is not None
+    assert "three to ten short items" in model.prompts[0]
+    assert "12. Step 12 happens.\n13. ... and 13 more step(s)\n\n## Decisions" in doc.narrative
+
+
+def test_an_entry_point_with_many_calls_gets_more_steps(tmp_path: Path) -> None:
+    package = FlowPackage(tmp_path, "Orders")
+    package.service("orders.big:_post", *(invoke(f"ext.sys:call{i}") for i in range(40)))
+    model = _many_steps(25)
+
+    describe_entry_points(package.analyze(), ["orders.big:_post"], model, _options(tmp_path))
+
+    doc = read_doc(entry_doc_path(tmp_path / "service-docs", "Orders", "orders.big:_post"))
+    assert doc is not None
+    assert "steps: 10 to 20 short items" in model.prompts[0]
+    assert "22. Step 22 happens.\n23. ... and 3 more step(s)\n\n" in doc.narrative
+    assert model.requests[0].num_predict == 3072 + 10 * 100
+
+
 def test_a_decision_the_model_left_out_is_written_from_the_facts(
     reader: EntryPointReader,
 ) -> None:
