@@ -217,12 +217,15 @@ class ServiceDoc:
         """The text under a `## ` heading of the narrative; "" when there is none."""
         return _section(self.narrative, heading)
 
+    def purpose(self) -> str:
+        """The Purpose section on one line; "" when there is none."""
+        return " ".join(_section(self.narrative, PURPOSE_HEADING).split())
+
     def purpose_line(self) -> str | None:
         """First sentence of the Purpose section, used as context for callers' prompts."""
-        section = _section(self.narrative, PURPOSE_HEADING)
-        if not section:
+        flat = self.purpose()
+        if not flat:
             return None
-        flat = " ".join(section.split())
         end = flat.find(". ")
         return flat[: end + 1] if end > 0 else flat
 

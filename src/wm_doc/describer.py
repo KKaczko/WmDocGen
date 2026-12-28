@@ -33,7 +33,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from wm_doc.builtins import BuiltinFamily, builtin_effect, is_builtin_name
+from wm_doc.builtins import EFFECT_FAMILIES, builtin_effect, is_builtin_name
 from wm_doc.callgraph import summary_order
 from wm_doc.config import AppConfig, DescribeFieldLimits
 from wm_doc.disclosure import unsafe_disclosure_label
@@ -105,6 +105,7 @@ from wm_doc.refresh import (
     mark_written,
     short_hash,
 )
+from wm_doc.render.called_markdown import CalledContext, render_called_services
 from wm_doc.render.flow_outline import flow_outline, render_flow_facts
 from wm_doc.render.jdbc_markdown import render_jdbc_section
 from wm_doc.render.service_markdown import render_effects_table, render_entry_points_table
@@ -304,20 +305,6 @@ class DetailLevel(StrEnum):
     DEEP = "deep"
 
 
-# Platform calls a thorough detailed flow must mention: those that move data or change the
-# server. String, date, list and similar helpers are left to the model's judgement.
-COVERAGE_FAMILIES = {
-    BuiltinFamily.TRANSACTION,
-    BuiltinFamily.DATABASE,
-    BuiltinFamily.MESSAGING,
-    BuiltinFamily.REMOTE,
-    BuiltinFamily.FILE,
-    BuiltinFamily.STORAGE,
-    BuiltinFamily.SERVER_ADMIN,
-    BuiltinFamily.SECURITY,
-}
-
-
 def coverage_targets(
     service: FlowService, facts: Mapping[str, ServiceFacts] | None = None
 ) -> list[str]:
@@ -333,7 +320,7 @@ def coverage_targets(
             continue
         if is_builtin_name(target):
             effect = builtin_effect(target)
-            if effect is None or effect.family not in COVERAGE_FAMILIES:
+            if effect is None or effect.family not in EFFECT_FAMILIES:
                 continue
         targets.append(target)
     return targets
@@ -925,12 +912,14 @@ def render_facts_block(
     facts: ServiceFacts,
     signatures: Mapping[str, ServiceSignature] | None = None,
     writes: Mapping[str, PipelineWrites] | None = None,
+    called: CalledContext | None = None,
 ) -> str:
     """Deterministic facts shown at the bottom of every description file.
 
     Refreshed on every run and not part of the facts hash, so adding facts here never marks
     an approved description as changed. `signatures` (analysed services) name declared
-    callee outputs in the "How it runs" part.
+    callee outputs in the "How it runs" part. `called` (what the called services are for) adds
+    the "What it calls" part; its wording comes from their descriptions, so it is no fact.
     """
     callers = (
         ", ".join(f"`{name}`" for name in facts.callers)
@@ -955,8 +944,11 @@ def render_facts_block(
         lines += [f"Specification: `{service.specification}`.", ""]
     lines += _field_lines("Input", service.signature.inputs)
     lines += _field_lines("Output", service.signature.outputs)
-    lines += ["", "### Data and systems touched", "", render_effects_table(facts).rstrip()]
     logic = compute_flow_logic(service)
+    calls = render_called_services(service, logic, called) if called is not None else ""
+    if calls:
+        lines += ["", "### What it calls", "", calls]
+    lines += ["", "### Data and systems touched", "", render_effects_table(facts).rstrip()]
     lineage = compute_flow_lineage(service, logic, signatures, writes=writes)
     flow = render_flow_facts(flow_outline(service, logic, lineage))
     if flow:
@@ -1292,7 +1284,7 @@ class _Run:
         self.options = options
         self.position = {name: index for index, name in enumerate(order)}
         self.stats = session.stats
-        self.generated: dict[str, str] = {}
+        self.generated: dict[str, ServiceDoc] = {}  # good texts, as this run leaves them
         self.planned: set[str] = set()  # `--dry-run`: services that would get a new text
         self._recipes: dict[tuple[str, bool, bool], Recipe] = {}
         self.lock = session.lock
@@ -1325,26 +1317,38 @@ class _Run:
         return doc_path(self.options.docs_dir, self.services[name].identity.package, name)
 
     def callee_notes_for(self, current: str) -> Callable[[str], str | None]:
-        """Callee context for *current*: approved or edited text first, then drafts."""
+        """What a called service is for, in one sentence; see `callee_doc`."""
 
         def note(target: str) -> str | None:
             if target not in self.services:
                 return None
-            existing = self.doc(target)
-            if existing is not None and existing.protected:
-                return existing.purpose_line()
-            earlier = self.position.get(target, len(self.position)) < self.position[current]
-            if earlier:
-                with self.lock:
-                    generated = self.generated.get(target)
-                if generated:
-                    return generated
-            if existing is not None:
-                return existing.purpose_line()
+            doc = self.callee_doc(current, target)
+            if doc is not None:
+                return doc.purpose_line()
             # An undescribed adapter service still has a known operation and table.
             return adapter_sentence(self.services[target])
 
         return note
+
+    def callee_doc(self, current: str, target: str) -> ServiceDoc | None:
+        """The description of a called service: approved or edited text first, then drafts."""
+        existing = self.doc(target)
+        if existing is not None and existing.protected:
+            return existing
+        if self.position.get(target, len(self.position)) < self.position[current]:
+            with self.lock:
+                generated = self.generated.get(target)
+            if generated is not None:
+                return generated
+        return existing
+
+    def called_from(self, current: str) -> CalledContext:
+        return CalledContext(
+            self.services,
+            lambda target: self.callee_doc(current, target),
+            self.facts,
+            self.options.external_systems,
+        )
 
     def external_note(self, target: str) -> str | None:
         system = self.options.external_systems.match(target)
@@ -1367,7 +1371,9 @@ class _Run:
         logic = compute_flow_logic(service)
         hashed = basis_facts(deterministic, logic)
         hashes = {1: facts_hash(deterministic), CURRENT_BASIS: facts_hash(hashed)}
-        facts_markdown = render_facts_block(service, facts, self.signatures, self.writes)
+        facts_markdown = render_facts_block(
+            service, facts, self.signatures, self.writes, self.called_from(name)
+        )
         path = self.path(name)
         existing = self.doc(name)
         # Terms are looked up in the service's own facts, so the wording of a callee's
@@ -1408,11 +1414,9 @@ class _Run:
                 existing.narrative = without_flow_ids(existing.narrative)
                 existing.text_hash = text_hash(existing.narrative)
             write_doc(path, existing)
-            if not existing.protected:
-                line = existing.purpose_line()
-                if line:
-                    with self.lock:
-                        self.generated[name] = line
+            if not existing.protected and existing.purpose_line():
+                with self.lock:
+                    self.generated[name] = existing
             return DescribeResult(name, outcome, path)
 
         good = is_good(existing, current_hash)
@@ -1497,10 +1501,9 @@ class _Run:
         if not refused:
             self.session.rejections.drop(name)
         # Callers' prompts do not use an unverified purpose line as context.
-        line = doc.purpose_line() if written.outcome is not DescribeOutcome.UNVERIFIED else None
-        if line:
+        if written.outcome is not DescribeOutcome.UNVERIFIED and doc.purpose_line():
             with self.lock:
-                self.generated[name] = line
+                self.generated[name] = doc
         return DescribeResult(
             name, written.outcome, path, written.note, written.shortened, written.seconds
         )
@@ -1510,11 +1513,10 @@ class _Run:
         outcome, requests = written.outcome, written.planned
         if stays:
             outcome = DescribeOutcome.UNCHANGED  # the text it has is better
-        line = None
+        draft = None
         if outcome is DescribeOutcome.CACHED and written.narrative is not None:
             package = self.services[name].identity.package
             draft = new_doc(name, package, written.narrative, model="", facts="", facts_markdown="")
-            line = draft.purpose_line()
         with self.lock:
             # A prompt carries the Purpose lines of the called services, so a new text there
             # makes this another question: what is remembered about the old one does not count.
@@ -1524,8 +1526,8 @@ class _Run:
                 self.planned.add(name)
                 self.stats.needs[need] = self.stats.needs.get(need, 0) + 1
                 self.stats.planned_requests += requests
-            elif line:
-                self.generated[name] = line  # as the real run would hand it to the callers
+            elif draft is not None and draft.purpose_line():
+                self.generated[name] = draft  # as the real run would hand it to the callers
         return DescribeResult(name, outcome, None, need.value, written.shortened)
 
     def recipe(

@@ -2193,6 +2193,7 @@ def _write_full_outputs(
         service_docs=service_docs,
         service_facts=service_facts,
         service_graphs=_service_graph_links(output, service_graph_paths, graph_assets),
+        external_systems=external_systems,
     )
     graph_index_path = write_graph_index(output, graph_assets)
     write_analysis_limitations(output)

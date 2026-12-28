@@ -352,13 +352,28 @@ def call_inputs(service: FlowService, call_id: str) -> dict[str, tuple[str, str]
     call's own input map is read: a field it does not set comes from the pipeline as it is
     when the call starts.
     """
+    return {
+        path.casefold(): (value, known) for path, value, known in _input_fields(service, call_id)
+    }
+
+
+def passed_inputs(service: FlowService, call_id: str) -> tuple[str, ...]:
+    """The same for readers, in the order of the input map: `` `id` from `/orderId` ``."""
+    return tuple(
+        f"`{path}` {value}" if value.startswith("from ") else f"`{path}` = {value}"
+        for path, value, _known in _input_fields(service, call_id)
+    )
+
+
+def _input_fields(service: FlowService, call_id: str) -> list[tuple[str, str, str]]:
+    """(path, display, how known) of each input field; the last value set counts."""
     map_ids = {
         flow_map.id
         for flow_map in service.flow_maps
         if flow_map.parent_call_occurrence_id == call_id
         and (flow_map.mode or "").upper() in INPUT_MAP_MODES
     }
-    values: dict[str, tuple[str, str]] = {}
+    values: dict[str, tuple[str, str, str]] = {}
     operations: Iterable[MappingOperation] = sorted(
         (op for op in service.mapping_operations if op.flow_map_id in map_ids),
         key=lambda op: op.map_operation_order,
@@ -372,22 +387,23 @@ def call_inputs(service: FlowService, call_id: str) -> dict[str, tuple[str, str]
         segments = [segment for segment in target.split("/") if segment]
         if not segments:
             continue
-        field = "/".join(segments).casefold()
+        path = "/".join(segments)
+        field = path.casefold()
         if operation.operation_type is MappingOperationType.SET:
             literal = operation.literal
             if literal is None or not literal.present or literal.is_null_like:
-                values[field] = ("(empty)", "literal")
+                values[field] = (path, "(empty)", "literal")
             elif literal.disclosure is LiteralDisclosure.INCLUDED and literal.value is not None:
-                values[field] = (f"`{_short_literal(literal.value)}`", "literal")
+                values[field] = (path, f"`{_short_literal(literal.value)}`", "literal")
             else:
-                values[field] = ("(value withheld)", "literal")
+                values[field] = (path, "(value withheld)", "literal")
         elif operation.operation_type is MappingOperationType.COPY:
             source = clean_pipeline_path(
                 operation.source_endpoint.raw_path if operation.source_endpoint else None
             )
             if source:
-                values.setdefault(field, (f"from `{source}`", "mapped from pipeline"))
-    return values
+                values.setdefault(field, (path, f"from `{source}`", "mapped from pipeline"))
+    return list(values.values())
 
 
 def _short_literal(text: str, limit: int = 120) -> str:

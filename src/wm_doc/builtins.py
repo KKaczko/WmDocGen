@@ -108,6 +108,22 @@ class BuiltinEffect:
     data: DataEffectSpec | None = None
 
 
+# Platform calls that move data or change the server. String, date, list and similar services
+# are helpers: a description may leave them to the reader, one that moves data never.
+EFFECT_FAMILIES = frozenset(
+    {
+        BuiltinFamily.TRANSACTION,
+        BuiltinFamily.DATABASE,
+        BuiltinFamily.MESSAGING,
+        BuiltinFamily.REMOTE,
+        BuiltinFamily.FILE,
+        BuiltinFamily.STORAGE,
+        BuiltinFamily.SERVER_ADMIN,
+        BuiltinFamily.SECURITY,
+    }
+)
+
+
 def is_builtin_name(full_name: str) -> bool:
     """Report whether *full_name* addresses the platform rather than a package."""
     return full_name.casefold().startswith(BUILTIN_PREFIXES)

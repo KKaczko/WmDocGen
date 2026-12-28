@@ -12,6 +12,7 @@ from jinja2 import Template
 from wm_doc.adapters import sql_objects_phrase
 from wm_doc.builtins import builtin_effect, is_builtin_name
 from wm_doc.effects import ServiceFacts, via_text
+from wm_doc.external_systems import EMPTY_CATALOG, ExternalSystemCatalog
 from wm_doc.flow_callers import compute_decision_inputs
 from wm_doc.flow_lineage import compute_flow_lineage
 from wm_doc.flow_logic import compute_flow_logic
@@ -42,6 +43,7 @@ from wm_doc.ir import (
     TransformerBinding,
     UniqueDependency,
 )
+from wm_doc.render.called_markdown import CalledContext, render_called_services
 from wm_doc.render.document_markdown import document_markdown_filename
 from wm_doc.render.flow_markdown import render_decisions_section
 from wm_doc.render.flow_outline import flow_outline, render_flow_outline
@@ -271,6 +273,10 @@ Signature from specification `{{ service.specification }}`.
 ## Calls
 
 {{ render_calls_table(service) }}
+{% if called_text %}
+
+{{ called_text }}
+{% endif %}
 
 {% if call_graph %}
 ## Call Graph
@@ -373,11 +379,13 @@ def render_service_markdown(
     signatures: Mapping[str, ServiceSignature] | None = None,
     writes: Mapping[str, PipelineWrites] | None = None,
     analysed: Mapping[str, FlowService] | None = None,
+    called: CalledContext | None = None,
 ) -> str:
     """One service page; `signatures` (analysed services) name declared callee outputs.
 
     `writes` (`flow_writes`) and `analysed` (services by name) add what direct callers pass
-    into the fields its decisions take from the caller (`flow_callers`).
+    into the fields its decisions take from the caller (`flow_callers`). `called` says what
+    the called services are for.
     """
     incoming_dependencies = incoming_dependencies or []
     process_memberships = process_memberships or []
@@ -437,6 +445,7 @@ def render_service_markdown(
         service=service,
         flow_text=render_flow_outline(flow_outline(service, logic, lineage)),
         decisions_text=decisions_text,
+        called_text=render_called_services(service, logic, called) if called is not None else "",
         verbose=verbose,
         doc=doc,
         doc_badge=doc_badge(doc) if doc is not None else "",
@@ -1141,6 +1150,7 @@ def write_service_markdown(
     service_docs: Mapping[str, ServiceDoc] | None = None,
     service_facts: Mapping[str, ServiceFacts] | None = None,
     service_graphs: Mapping[str, tuple[str, str]] | None = None,
+    external_systems: ExternalSystemCatalog = EMPTY_CATALOG,
 ) -> list[Path]:
     service_dir = output_dir / "services"
     service_dir.mkdir(parents=True, exist_ok=True)
@@ -1159,6 +1169,12 @@ def write_service_markdown(
         for service in services
         if names[service.identity.full_name] == 1
     }
+    called = CalledContext(
+        {service.identity.full_name: service for service in services},
+        service_docs.get,
+        service_facts or {},
+        external_systems,
+    )
     for service in sorted(services, key=lambda item: item.identity.full_name.casefold()):
         path = service_dir / filenames[service.identity.full_name]
         path.write_text(
@@ -1174,6 +1190,7 @@ def write_service_markdown(
                 signatures=signatures,
                 writes=writes,
                 analysed=analysed,
+                called=called,
             ),
             encoding="utf-8",
         )
