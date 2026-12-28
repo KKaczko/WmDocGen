@@ -33,7 +33,7 @@ from wm_doc.describer import (
 )
 from wm_doc.discovery import scan_path
 from wm_doc.effects import compute_service_facts
-from wm_doc.entry_tree import CHAPTER_CALLS
+from wm_doc.entry_tree import CALL_BUDGET, CHAPTER_CALLS
 from wm_doc.entrypoint_docs import describe_entry_points, entry_states, load_entry_docs
 from wm_doc.entrypoints import (
     EntryPointReader,
@@ -1442,7 +1442,7 @@ def entrypoints(
         typer.Option(
             "--length",
             help="How much to write. short: one request per entry point. long: chapter by "
-            "chapter, down to the deepest calls. auto: long for an entry point that runs more "
+            f"chapter, for up to {CALL_BUDGET} calls. auto: long for an entry point that runs more "
             f"than {CHAPTER_CALLS} calls. Without this option an existing text keeps its "
             "length, and a new one gets auto.",
         ),

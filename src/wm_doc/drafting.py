@@ -176,8 +176,14 @@ def write_draft(
     keep_unverified = options.keep_unverified and not good
     written = job.write(session, keep_unverified, keep_unverified and not marked)
     outcome = written.outcome
-    # A part the tool wrote is right but plainer, so more of them make a worse text.
-    weaker = existing is not None and good and written.by_tool > existing.tool_parts
+    # A part the tool wrote is right but plainer, so more of them make a worse text. A text of
+    # another length (`job.before`) was asked for, and has no parts to compare.
+    weaker = (
+        existing is not None
+        and good
+        and job.before is None
+        and written.by_tool > existing.tool_parts
+    )
     if options.dry_run:
         requests = written.planned
         if context_planned:

@@ -405,6 +405,20 @@ def test_an_older_draft_is_not_rewritten_for_glossary_terms_deeper_down(
     assert result.outcome is DescribeOutcome.UNCHANGED and not model.requests
 
 
+def test_a_long_text_replaces_a_short_one_also_with_a_chapter_by_the_tool(
+    analysis: AnalysisResult, tmp_path: Path
+) -> None:
+    """One refused chapter of many must not keep a large entry point on its short text."""
+    _old_short_draft(analysis, tmp_path)
+
+    result, _model = _run(
+        analysis, tmp_path, FakeModel(_invents_in_part(3)), update_drafts=True
+    )
+
+    assert result.outcome is DescribeOutcome.GENERATED
+    assert _doc(tmp_path).tool_parts == 1 and _doc(tmp_path).length == "long"
+
+
 def test_a_clean_generation_of_another_length_is_another_one(
     analysis: AnalysisResult, tmp_path: Path
 ) -> None:
