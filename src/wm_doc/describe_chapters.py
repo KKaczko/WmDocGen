@@ -502,7 +502,8 @@ class ChaptersJob:
             for context, chapter in zip(done.context, done.chapters, strict=True):
                 lines.append(context)
                 if with_text:
-                    lines += [f"  {item}" for item in (*chapter.paragraphs, *chapter.steps)]
+                    said = (*chapter.paragraphs, *chapter.steps, *chapter.decisions)
+                    lines += [f"  {item}" for item in said if item != TOOL_SUMMARY]
             if self.tree.unlisted:
                 lines.append(
                     f"- not described: the steps of {self.tree.unlisted} more called service(s)"

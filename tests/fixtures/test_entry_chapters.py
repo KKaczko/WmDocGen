@@ -190,6 +190,7 @@ def test_later_questions_know_what_the_earlier_ones_said(
     assert "part 1, Stage 1: Does the work of stage 1." in second
     assert "part 4, Stage 4: Does the work of stage 4." in whole
     assert "what comes in:\n- `claimId`: string" in whole
+    assert "Text of decision 4." in whole
 
 
 def test_a_chapter_knows_what_the_called_services_do(
@@ -287,6 +288,9 @@ def test_a_refused_chapter_is_written_from_the_facts(
     assert "\n2. Runs `claims.check:run`, `claims.check:step1`" in doc.narrative
     assert "Runs `claims.settle:step3`" in chapters[3]
     assert without_good_text([KEY], [], {KEY: doc}) == [KEY]
+    # The question about the whole gets what the chapter does, not who wrote it.
+    assert "`claims.check:run` calls `claims.check:step1`" in model.prompts[-1]
+    assert TOOL_SUMMARY not in model.prompts[-1]
 
 
 def test_a_stronger_model_gets_only_the_refused_chapters_again(

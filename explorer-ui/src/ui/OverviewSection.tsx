@@ -27,12 +27,24 @@ export function OverviewSection({
         </p>
       ) : null}
       {description !== null ? <UnverifiedNotes description={description} /> : null}
-      {description?.sections.map((section) => (
-        <div key={section.key} className="description-part">
-          <h3>{TITLES[section.key]}</h3>
-          <Blocks section={section} />
-        </div>
-      ))}
+      {description?.sections.map((section) =>
+        section.key === "detailedFlow" ? (
+          // The chapters of a long text: "What happens" above says each in one line.
+          <details key={section.key} className="description-part">
+            <summary>
+              {`${TITLES[section.key]}, in ${String(section.parts.length)} ${
+                section.parts.length === 1 ? "part" : "parts"
+              }`}
+            </summary>
+            <Blocks section={section} />
+          </details>
+        ) : (
+          <div key={section.key} className="description-part">
+            <h3>{TITLES[section.key]}</h3>
+            <Blocks section={section} />
+          </div>
+        ),
+      )}
       {description !== null ? (
         <p className="muted small">
           Written by <code>{description.model}</code>.
