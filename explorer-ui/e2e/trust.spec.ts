@@ -14,7 +14,7 @@ test("an approved description is labelled and links the services it names", asyn
   const description = page.getByRole("region", { name: "What it does" });
   await expect(description.getByText("AI-written, approved by a reviewer")).toBeVisible();
   await expect(description.getByText("Creates an order from a REST request")).toBeVisible();
-  await expect(page.getByText("Approved description")).toBeVisible();
+  await expect(page.getByText("Approved description", { exact: true })).toBeVisible();
 
   await description.getByRole("link", { name: "orders.db:insertOrder" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("insertOrder");

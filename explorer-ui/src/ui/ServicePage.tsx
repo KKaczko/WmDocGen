@@ -85,7 +85,8 @@ function ServiceDetails({
   detail: ServiceDetail;
   heading: RefObject<HTMLHeadingElement | null>;
 }) {
-  const { manifest } = useExplorer();
+  const { manifest, servicesByName } = useExplorer();
+  const descriptionsIncluded = manifest.disclosure.descriptions !== "none";
   const descriptionState = detail.description?.state ?? "none";
   return (
     <article className="service" aria-labelledby="service-title">
@@ -113,7 +114,7 @@ function ServiceDetails({
       </header>
       <DescriptionSection
         description={detail.description}
-        descriptionsIncluded={manifest.disclosure.descriptions !== "none"}
+        descriptionsIncluded={descriptionsIncluded}
       />
       <KeyFindings findings={detail.adapter?.jdbc?.keyFindings ?? []} />
       <Suspense
@@ -127,7 +128,12 @@ function ServiceDetails({
       </Suspense>
       <AdapterSection adapter={detail.adapter} />
       <SignatureSection signature={detail.signature} />
-      <CallsSection calls={detail.calls} total={detail.callsTotal} />
+      <CallsSection
+        calls={detail.calls}
+        total={detail.callsTotal}
+        services={servicesByName}
+        descriptionsIncluded={descriptionsIncluded}
+      />
       <ConditionalFlowSection serviceId={detail.id} flow={detail.flow} />
       <CallersSection callers={detail.callers} total={detail.callersTotal} />
       <EntryPointsSection

@@ -42,6 +42,10 @@ test("search, open a service, follow a call and come back", async ({ page, baseU
   await expect(calls.getByRole("row", { name: /orders\.db:insertOrder/ })).toContainText(
     "In these packages",
   );
+  // ... and what the called service does, from its own description.
+  await expect(calls.getByRole("row", { name: /orders\.db:insertOrder/ })).toContainText(
+    /description\)|Not described yet\./,
+  );
   await expect(calls.getByRole("row", { name: /pub\.client:http/ })).toContainText(
     "Built-in service",
   );

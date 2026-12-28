@@ -3,7 +3,8 @@
 The explorer is a static web app over the analysis: search every service, package and database
 table (who writes `ORDERS`?), open a service to see what it does (its reviewed description),
 its signature, calls, callers, entry points, the data and systems it touches and its adapter
-configuration, and follow calls from service to service. Every section says where its content comes from: static analysis, the
+configuration, and follow calls from service to service. Each call shows what the called service
+is for, from its description, and how far that text was reviewed. Every section says where its content comes from: static analysis, the
 adapter configuration, or an AI description and its review state. Python builds the data;
 the prebuilt app ships inside the Python package, so users need no Node.js. There is no
 backend, database or connection to Integration Server.

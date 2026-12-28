@@ -1,10 +1,31 @@
 import { Link } from "react-router";
 
-import type { Call } from "../contract";
-import { ANALYSIS_LABEL, RELATION_LABEL, STATUS_HELP, STATUS_LABEL, servicePath } from "./labels";
+import type { Call, SearchService } from "../contract";
+import {
+  ANALYSIS_LABEL,
+  DESCRIPTION_LABEL,
+  RELATION_LABEL,
+  STATUS_HELP,
+  STATUS_LABEL,
+  servicePath,
+} from "./labels";
 import { SectionHeading } from "./SectionHeading";
 
-export function CallsSection({ calls, total }: { calls: readonly Call[]; total: number }) {
+export function CallsSection({
+  calls,
+  total,
+  services,
+  descriptionsIncluded,
+}: {
+  calls: readonly Call[];
+  total: number;
+  services: ReadonlyMap<string, readonly SearchService[]>;
+  descriptionsIncluded: boolean;
+}) {
+  const called = (call: Call): SearchService | undefined =>
+    descriptionsIncluded && call.targetId !== null
+      ? services.get(call.target)?.find((item) => item.id === call.targetId)
+      : undefined;
   return (
     <section className="section" aria-labelledby="calls-title">
       <SectionHeading id="calls-title" source="analysis">
@@ -30,7 +51,11 @@ export function CallsSection({ calls, total }: { calls: readonly Call[]; total: 
               </thead>
               <tbody>
                 {calls.map((call, index) => (
-                  <CallRow key={`${call.target}-${call.relation}-${String(index)}`} call={call} />
+                  <CallRow
+                    key={`${call.target}-${call.relation}-${String(index)}`}
+                    call={call}
+                    called={called(call)}
+                  />
                 ))}
               </tbody>
             </table>
@@ -46,7 +71,22 @@ export function CallsSection({ calls, total }: { calls: readonly Call[]; total: 
   );
 }
 
-function CallRow({ call }: { call: Call }) {
+/** What the called service is for, from its own description. */
+function CalledPurpose({ called }: { called: SearchService }) {
+  if (called.purpose === null || called.purpose === "") {
+    return called.description === "none" ? (
+      <div className="muted small">Not described yet.</div>
+    ) : null;
+  }
+  return (
+    <div className="small">
+      {called.purpose}{" "}
+      <span className="muted">({DESCRIPTION_LABEL[called.description].toLowerCase()})</span>
+    </div>
+  );
+}
+
+function CallRow({ call, called }: { call: Call; called: SearchService | undefined }) {
   return (
     <tr>
       <td>
@@ -58,6 +98,7 @@ function CallRow({ call }: { call: Call }) {
           <code>{call.target}</code>
         )}
         {call.note !== null ? <div className="muted small">{call.note}</div> : null}
+        {called !== undefined ? <CalledPurpose called={called} /> : null}
       </td>
       <td>
         <span className={`chip status-${call.status}`} title={STATUS_HELP[call.status]}>
