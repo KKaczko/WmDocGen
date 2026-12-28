@@ -1042,23 +1042,28 @@ class AnswerSpec[T]:
         `check` lists what else is wrong with an answer that passes the disclosure scan and
         the name check (the detailed flow, see `flow_answers`); it shares the one corrective
         retry, and `flow_retries` allows that many more requests when it is the only
-        problem left. When it still is, `complete` offers the answer with what it leaves out
-        added, and the first of these that passes everything is accepted. With
-        `keep_unverified`, an answer that passes the disclosure scan but
-        still names things outside the facts or fails `check` after the retries is returned
-        as UNVERIFIED (never cached).
+        problem left. `complete` offers an answer with what it leaves out added (see
+        `_completed`); it is asked once there are no retries left, and for every accepted
+        answer, because `check` does not list omissions at each detail level. With
+        `keep_unverified`, an answer that passes the disclosure scan but still names things
+        outside the facts or fails `check` after the retries is returned as UNVERIFIED (never
+        cached).
 
         A question whose answer was refused before is not asked again: with temperature 0 the
         same question gets much the same answer. `ask_again` asks it all the same, for a
         caller that wants the unverified text; one that failed the disclosure scan is never
         kept, so asking for it again would gain nothing.
         """
+
+        def completed(value: T) -> T | None:
+            return self._completed(session, value, prompt_facts, check, complete)
+
         key = session.cache_key(messages, self.prompt_version, self.schema, self.num_predict)
         payload = session.cached_answer(key, self.prompt_version)
         cached = self.from_payload(payload) if payload is not None else None
         # Checked again: a rule added since it was cached must not let it through.
         if cached is not None and (check is None or not check(cached)):
-            return cached, True, Verdict(DescribeOutcome.CACHED, "")
+            return completed(cached) or cached, True, Verdict(DescribeOutcome.CACHED, "")
         refused = session.refused_before(key)
         if refused and not (ask_again and refused != DISCLOSURE_REASON):
             return None, True, Verdict(DescribeOutcome.REJECTED_BEFORE, refused, refused)
@@ -1089,7 +1094,7 @@ class AnswerSpec[T]:
                 problems = check(value) if check is not None else []
                 if not unknown and not problems:
                     session.accept(key, self.prompt_version, self.to_payload(value))
-                    return value, False, Verdict(DescribeOutcome.GENERATED, "")
+                    return completed(value) or value, False, Verdict(DescribeOutcome.GENERATED, "")
                 if unknown:
                     names = ", ".join(f"`{name}`" for name in unknown[:6])
                     reason = UNKNOWN_NAMES_REASON
@@ -1110,12 +1115,10 @@ class AnswerSpec[T]:
                     with session.lock:
                         session.stats.coverage_passes += 1
                 else:
-                    for full in complete(value) if flow_only and complete is not None else ():
-                        if self._passes(full, prompt_facts, check):
-                            session.accept(key, self.prompt_version, self.to_payload(full))
-                            with session.lock:
-                                session.stats.completed += 1
-                            return full, False, Verdict(DescribeOutcome.GENERATED, COMPLETED_NOTE)
+                    full = completed(value) if flow_only else None
+                    if full is not None:
+                        session.accept(key, self.prompt_version, self.to_payload(full))
+                        return full, False, Verdict(DescribeOutcome.GENERATED, COMPLETED_NOTE)
                     session.refuse(key, reason)
                     if keep_unverified and label is None:
                         return value, False, Verdict(DescribeOutcome.UNVERIFIED, note, reason)
@@ -1130,15 +1133,28 @@ class AnswerSpec[T]:
             attempt += 1
         raise AssertionError("unreachable")
 
-    def _passes(
-        self, value: T, prompt_facts: str, check: Callable[[T], list[str]] | None
-    ) -> bool:
-        text = self.text_of(value)
-        return (
-            unsafe_disclosure_label(text) is None
-            and not unknown_names(text, prompt_facts)
-            and (check is None or not check(value))
-        )
+    def _completed(
+        self,
+        session: ModelSession,
+        value: T,
+        prompt_facts: str,
+        check: Callable[[T], list[str]] | None,
+        complete: Callable[[T], Iterable[T]] | None,
+    ) -> T | None:
+        """The first answer of `complete` that passes everything; None when it adds nothing."""
+        for full in complete(value) if complete is not None else ():
+            if full == value:
+                return None
+            text = self.text_of(full)
+            if (
+                unsafe_disclosure_label(text) is None
+                and not unknown_names(text, prompt_facts)
+                and (check is None or not check(full))
+            ):
+                with session.lock:
+                    session.stats.completed += 1
+                return full
+        return None
 
 
 class ModelSession:

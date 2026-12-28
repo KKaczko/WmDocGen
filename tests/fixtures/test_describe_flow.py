@@ -550,6 +550,15 @@ def test_naming_a_call_the_item_does_not_list_fails_thorough(tmp_path: Path) -> 
     assert outcome is DescribeOutcome.REJECTED
 
 
+def test_standard_adds_a_decision_nobody_tells_without_asking_again(tmp_path: Path) -> None:
+    setup = Setup(tmp_path, STOP)
+
+    provider, outcome = setup.describe(_always(GOOD), detail=DetailLevel.STANDARD)
+
+    assert outcome is DescribeOutcome.GENERATED and len(provider.requests) == 1
+    assert "5. When `/stop` is `STOP`: Leaves the service with success." in setup.text()
+
+
 def test_a_decision_without_an_item_is_added_by_the_tool(tmp_path: Path) -> None:
     missing = Setup(tmp_path / "missing", STOP)
     provider, outcome = missing.describe(_always(GOOD), detail=DetailLevel.THOROUGH)
