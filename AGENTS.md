@@ -19,7 +19,8 @@ Owner decisions after M15: a glossary and entry-point descriptions (2026-12-22),
 declared with patterns (2026-12-23), see "Glossary and entry points"; FLOW text without ids for
 readers and large services described in parts (2026-12-23), see "FLOW text for readers"; when
 descriptions are written again and what happens to refused answers (2026-12-23), see "Writing
-descriptions again".
+descriptions again"; large entry points described chapter by chapter and `--length` (2026-12-28),
+see "Length of descriptions".
 
 ## Pipeline and modules
 
@@ -60,7 +61,8 @@ descriptions again".
   described in parts (`flow_parts.py`, `describe_parts.py`).
 - Glossary (`glossary.py`) and entry points (`entrypoints.py`, `entrypoint_docs.py`,
   `render/entry_markdown.py`; `drafting.py` holds what overviews and entry points share): see
-  "Glossary and entry points".
+  "Glossary and entry points". Large entry points: `entry_tree.py` (calls and chapters) and
+  `describe_chapters.py` (questions and text), see "Length of descriptions".
 - Overviews (`overviews.py`, `render/package_markdown.py`): deterministic package facts
   (entry points, services, own data effects, calls between packages), package pages, and the
   package and server overview files written by `overview`.
@@ -426,6 +428,30 @@ descriptions again".
 - The facts are computed on demand (`entrypoints.EntryPointReader`), never stored in
   `analysis.json`. The site (`entry-points.md`, `entry-points/`) and the Explorer
   (`data/entries/`) show them with or without a model-written text.
+
+## Length of descriptions (owner decision, 2026-12-28)
+
+- One prompt and one answer of fixed length made the descriptions of large entry points general,
+  so `entrypoints --length short|auto|long` exists. The tool, not the model, decides in `auto`:
+  above `entry_tree.CHAPTER_CALLS` (12) calls the text is written in chapters.
+- The call tree is read breadth first up to `CALL_BUDGET` (144) calls. What does not fit is
+  counted in the facts and said in the text, never dropped silently. The same holds for the steps
+  of a short text (`step_range`, "... and N more step(s)").
+- A long text: Purpose and What comes in are short; What happens has one line per chapter, put
+  together by the tool; Detailed flow has `### Part N` chapters with the decisions taken there;
+  no `## Decisions` section. The first sentence of Purpose must stand on its own
+  (`purpose_line`).
+- The model gets one question per chapter and one for the whole. A call its text does not name is
+  added by the tool; a short name counts only when it is the only one in the chapter. A refused
+  chapter is written from the facts and says so; when all are refused, nothing is written.
+- The file records `length: long` (or `short` when asked for). A run without the option keeps the
+  length of the file; an existing draft changes its length only when it is written again. Then
+  chapters written by the tool do not count against the new text: a short one has none to compare.
+  `entrypoint_docs.facts_behind` is the one place that says which facts a file is about: the hash
+  of a long text covers the deeper facts, that of a short text is unchanged.
+- `describe --length long` asks for a paragraph per part of a large service and changes nothing
+  else. The prompts without it are frozen in `tests/fixtures/test_describe_parts.py`.
+- The checks cover names, values and decision numbers, not the meaning of a sentence.
 
 ## Writing descriptions again (owner decision, 2026-12-23)
 

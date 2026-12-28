@@ -59,7 +59,8 @@ Subsystems:
   handling; nothing is stored in `analysis.json`. `wm_doc.entrypoint_docs` drafts one description file for each,
   `wm_doc.render.entry_markdown` writes the site pages, and the explorer exports the same facts.
 - `wm_doc.drafting` is the shared path of entry-point and overview files (keep, redraft or
-  refresh; fit the facts to the context window; one validated request).
+  refresh; fit the facts to the context window; one validated `Question`, or the chapters of a
+  long entry point).
 - `wm_doc.refresh` decides for all three kinds of description files when one is written again
   (`draft_need`), what a draft was written with (`Recipe`, front matter `written_with`), which
   clean generation it belongs to (`generation_id`), and lists refused answers
@@ -529,4 +530,18 @@ count), the summaries of earlier parts and what earlier calls returned; services
 about but does not name are added to its text by the tool. The last request
 writes the purpose, main steps and error handling from the described parts. A rejected part is
 written by the tool (`tool_steps`); a provider failure stops the service, and the accepted
-parts stay in the cache. Prompts and facts hashes of other services are unchanged.
+parts stay in the cache. Prompts and facts hashes of other services are unchanged. With
+`--length long` the summary of a part is a paragraph; later prompts still get its short form.
+
+`entry_tree.py` and `describe_chapters.py` do the same for entry points that run more than
+`CHAPTER_CALLS` = 12 calls. `read_tree` follows the calls breadth first up to `CALL_BUDGET` = 144
+and counts the services whose steps did not fit, then cuts the tree into chapters of at most 12
+calls: calls under one condition stay together, and a subtree that is too large is cut inside,
+with the lines around it repeated as context. One request per chapter carries its calls,
+decisions, effects and failure handling, the summaries of earlier chapters, and Purpose, "What it
+does to data" and "Main steps" of the called services' descriptions (not of unverified ones);
+these quotes are shortened first when the prompt is too long. One last request writes purpose,
+what comes in, systems and failures. The tool adds calls the text does not name (`unmentioned`)
+and writes a refused chapter itself (`tool_chapter`). `entrypoint_docs._job` chooses between
+this and one question; `facts_behind` gives the facts a file is about, deeper for `length: long`,
+so that the page, the explorer, `status` and the facts hash agree.

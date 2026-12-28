@@ -77,7 +77,7 @@ The app reads only these files, never `analysis.json`:
 | `data/graph.json` | every call as `[from, to, relation, count]` between services (indexes into `services`, in `search.json` order) and other targets (built-in, outside, unresolved, dynamic); loaded on the first graph view |
 | `data/overview.json` | the server overview description and the packages left out of the analysis |
 | `data/packages/<id>.json` | one package: services, entry points, calls into and from other packages, own data effects, overview |
-| `data/entries/<id>.json` | one trigger or exposed service: its description and the facts of its entry-point page as sections of lines with a depth (`wm_doc.entrypoints`) |
+| `data/entries/<id>.json` | one trigger or exposed service: its description (a long one has `detailedFlow` with a part per chapter, folded away in the app) and the facts of its entry-point page as sections of lines with a depth (`wm_doc.entrypoints`) |
 | `data/services/<id>.json` | one service: identity, analysis coverage and findings, source path, signature, calls with status and evidence, callers, entry points, data effects (with how each is known), document types used, adapter configuration, description, and `flow` (counts) when a conditional flow exists |
 | `data/flows/<id>.json` | how a FLOW service with decisions, EXITs or TRY/CATCH runs: nested steps in plain words, in order, and where the values it decides on may come from; no ids of the analysis; loaded when the reader opens the section |
 

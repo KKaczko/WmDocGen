@@ -41,6 +41,7 @@ $(eval $(call setting,OLLAMA_URL,text,http://localhost:11434))
 $(eval $(call setting,PROVIDER,text))
 $(eval $(call setting,ALLOW_REMOTE,text))
 $(eval $(call setting,DETAIL,text))
+$(eval $(call setting,LENGTH,text))
 $(eval $(call setting,NUM_CTX,text))
 $(eval $(call setting,PARALLEL,text))
 $(eval $(call setting,INSTRUCTIONS,path))
@@ -79,6 +80,8 @@ model_options = --model "$(MODEL)" --ollama-url "$(OLLAMA_URL)" $(server_options
   $(call option,--provider,PROVIDER) $(call option,--num-ctx,NUM_CTX) \
   $(call option,--parallel,PARALLEL) $(call option,--instructions,INSTRUCTIONS) \
   $(call option,--glossary,GLOSSARY) $(call flag,--keep-unverified,KEEP_UNVERIFIED)
+# Services and entry points have a length, overviews do not.
+length_option = $(call option,--length,LENGTH)
 # Show descriptions only once there are some.
 docs_option = $(if $(wildcard $(subst $(space),\ ,$(DOCS_DIR))/.),--docs-dir "$(DOCS_DIR)")
 
@@ -163,7 +166,7 @@ env:
 
 settings:
 	$(foreach name,PACKAGES PACKAGE INCLUDE EXCLUDE DOCS_DIR OUT CONFIG EXTERNAL_SYSTEMS \
-	  PLATFORM_SERVICES PROCESSES MODEL STRONG_MODEL OLLAMA_URL PROVIDER ALLOW_REMOTE DETAIL NUM_CTX \
+	  PLATFORM_SERVICES PROCESSES MODEL STRONG_MODEL OLLAMA_URL PROVIDER ALLOW_REMOTE DETAIL LENGTH NUM_CTX \
 	  PARALLEL KEEP_UNVERIFIED INSTRUCTIONS GLOSSARY API_KEY_ENV GRAPHS PORT DESCRIPTIONS,$(info $(name)=$($(name))))
 	@:
 
@@ -188,12 +191,12 @@ probe:
 describe:
 	$(call need,PACKAGES,D:/IntegrationServer/instances/default/packages)
 	$(call need,MODEL,qwen3.8:27b)
-	$(strip $(WM_DOC) describe "$(PACKAGES)" $(selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(call option,--detail,DETAIL) $(all_options) $(ARGS))
+	$(strip $(WM_DOC) describe "$(PACKAGES)" $(selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(call option,--detail,DETAIL) $(length_option) $(all_options) $(ARGS))
 
 entrypoints:
 	$(call need,PACKAGES,D:/IntegrationServer/instances/default/packages)
 	$(call need,MODEL,qwen3.8:27b)
-	$(strip $(WM_DOC) entrypoints "$(PACKAGES)" $(entry_selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(all_options) $(ARGS))
+	$(strip $(WM_DOC) entrypoints "$(PACKAGES)" $(entry_selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(length_option) $(all_options) $(ARGS))
 
 overview:
 	$(call need,PACKAGES,D:/IntegrationServer/instances/default/packages)
@@ -211,8 +214,8 @@ docs-rejected: override MODEL := $(or $(STRONG_MODEL),$(MODEL))
 docs docs-preview docs-update docs-regenerate docs-rejected:
 	$(call need,PACKAGES,D:/IntegrationServer/instances/default/packages)
 	$(call need,MODEL,qwen3.8:27b)
-	$(strip $(WM_DOC) describe "$(PACKAGES)" $(docs_selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(call option,--detail,DETAIL) $(all_options) $(docs_run) $(ARGS))
-	$(strip $(WM_DOC) entrypoints "$(PACKAGES)" $(docs_selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(all_options) $(docs_run) $(ARGS))
+	$(strip $(WM_DOC) describe "$(PACKAGES)" $(docs_selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(call option,--detail,DETAIL) $(length_option) $(all_options) $(docs_run) $(ARGS))
+	$(strip $(WM_DOC) entrypoints "$(PACKAGES)" $(docs_selection) --docs-dir "$(DOCS_DIR)" $(model_options) $(length_option) $(all_options) $(docs_run) $(ARGS))
 	$(strip $(WM_DOC) overview "$(PACKAGES)" $(docs_selection) $(call flag,--server,ALL) --docs-dir "$(DOCS_DIR)" $(model_options) $(all_options) $(docs_run) $(ARGS))
 
 status:

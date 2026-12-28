@@ -160,7 +160,8 @@ Point the commands at the server's `packages` directory, or a copy of it.
    written by the tool from the FLOW and says so, so it does not cost the others. Such a
    service takes one request per part plus one; every accepted part is cached, so an
    interrupted run continues with the next part. `brief` has no detailed flow and never uses
-   parts.
+   parts. With `--length long` each part gets a paragraph instead of one or two sentences; the
+   file records it, and other services are not affected.
 
    Drafts written before this keep their text (old ids are removed from it without asking the
    model); `--update-drafts` writes them again, large services then in parts.
@@ -239,6 +240,27 @@ Point the commands at the server's `packages` directory, or a copy of it.
    field a decision tests and the cases the model left out, and rejects values, names and
    decision numbers that are not in the facts.
 
+   An entry point that runs more than 12 calls is described chapter by chapter, because one
+   answer about all of them stays general. The tool follows the calls level by level, up to 144
+   of them (what does not fit is counted in the text), and cuts them into chapters of up to 12;
+   calls under one condition stay together. The model is asked about each chapter, with what the
+   descriptions of its services say about data and main steps, and then once about the whole. So
+   describe the services first. In the file, "What happens" has one line per chapter, and
+   "Detailed flow" holds the chapters with the decisions taken in them. A call the model did not
+   mention is added ("Also runs here: ..."), and a chapter whose answer fails the checks is
+   written by the tool from the FLOW and says so.
+
+   | `--length` | What you get | Requests per entry point |
+   | --- | --- | --- |
+   | `short` | one text: what happens in 3 to 25 steps, by the number of calls | 1 |
+   | `auto` | chapters above 12 calls, else `short` | 1, or chapters + 1 |
+   | `long` | always chapters | chapters + 1; about 17 to 19 at the limit of 144 calls |
+
+   Without the option a new text gets `auto`, and an existing one keeps the length its file
+   records. Drafts from before this stay short until their facts change or you ask for it, for
+   example with `--update-drafts` or `make docs-update`. `--dry-run` counts requests, not files.
+   With make, set `LENGTH`.
+
    Two limits: retries and error settings of a trigger are not read, and a web service
    descriptor may also name services for *outgoing* calls (a consumer), which the tool cannot
    tell from endpoints. Such a page says only which descriptor names the service.
@@ -300,7 +322,7 @@ many drafts were written with something else.
 
 - Every one of them can be interrupted: the same command continues where it stopped.
   `--regenerate` does nothing once every draft belongs to the generation; an updated wm-doc,
-  another model, detail level or other instructions make it a new one.
+  another model, detail level, `--length` or other instructions make it a new one.
 - `--dry-run` combines with the others: `make docs-regenerate ALL=1 ARGS=--dry-run`. Each command
   looks at the files as they are now, and an answer that fails the checks costs one more request
   than counted.
@@ -325,7 +347,9 @@ make docs-rejected ALL=1 KEEP_UNVERIFIED=1     # and keep, marked, what still do
 A draft that passed the checks is never replaced by an answer that did not, with or without
 `--keep-unverified`, as long as the service is unchanged. In a large service described in parts, a
 refused part is written by the tool from the FLOW; a new text with more such parts than the
-present one does not replace it either, and `status` and `--rejected` include these services. When the service did change and the new
+present one does not replace it either, and `status` and `--rejected` include these services. The
+chapters of a long entry point follow the same rule, except that a long text may replace a short
+one although the tool wrote some of its chapters. When the service did change and the new
 answer is refused, the earlier text stays and says that it is older than its facts: in the file,
 on the page, in the Explorer and in `status`.
 
@@ -357,11 +381,12 @@ facts_basis: 2           # the hash also covers the FLOW's decisions and call co
 Entry points use the same format:
 `service-docs/<Package>/_entrypoints/<namespace folders>/<name>.md` (`service: entry:<full name>`,
 sections Purpose, What comes in, What happens, Decisions, Systems and data, When something
-fails). Their facts block holds the facts of the entry-point page; moving code without changing
+fails; a long one has Detailed flow, in parts, instead of Decisions). Their facts block holds the facts of the entry-point page; moving code without changing
 what it does leaves an approved text approved.
 
 A draft written with a glossary also has `glossary_hash` in its front matter: the hash of the
 meanings its prompt carried. `written_with` is the hash of the prompts and instructions,
+`length` is there when the text has another length than the tool's usual one (`long`, `short`),
 `generation` names the `--regenerate` run a draft belongs to, and `kept_against` lists model and
 prompt combinations whose answer was refused while this text stayed. `_rejected.json` lists the
 descriptions whose last answer was refused, with the reason. Leave these to the tool.
@@ -536,6 +561,11 @@ through the free-text policy and the secret guard; only `$flow`, `$parent`, `$lo
 modes, the facts hash of FLOW services with withheld case labels, EXIT labels or failure
 messages; in `include` mode, only that of services whose EXIT label or failure message looks
 secret-like (now withheld). Their approved descriptions then show "approved, facts changed".
+
+**Longer entry point descriptions.** The facts block of a long text follows the calls deeper and
+lists every effect, so its facts hash is another one; the hash of short texts is unchanged. What
+changes once after the upgrade: entry points with more than 40 effects now say how many are left
+out over all services, so their approved descriptions show "approved, facts changed".
 
 **Facts are complete.** Data effects are kept however deep the call that causes them; a long call
 chain is shortened only where it is shown. No called service is left out because its name looks
