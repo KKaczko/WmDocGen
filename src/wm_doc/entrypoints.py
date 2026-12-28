@@ -417,7 +417,7 @@ class EntryPointReader:
         """The facts within `limits`; `purposes` adds what called services are for (context)."""
         walk = self._calls(source, limits, purposes or {})
         decisions, decision_lines = self._decisions(walk.services, limits)
-        effects = self._effects(source)
+        effects, hidden, several = self._effects(source)
         failures, shows_errors = self._failures(source, walk.services)
         sections = [EntrySection("arrival", "How work arrives", _lines(source.arrival))]
         sections += self._data(source, limits)
@@ -427,7 +427,8 @@ class EntryPointReader:
             EntrySection(
                 "effects",
                 "Data and systems touched",
-                _cut(effects, limits.effects, "effect") or _lines(["none found"]),
+                _cut(effects, limits.effects, "effect", hidden=hidden, up_to=several)
+                or _lines(["none found"]),
             ),
             EntrySection("failures", "When something fails", failures),
         ]
@@ -672,7 +673,9 @@ class EntryPointReader:
 
     # effects --------------------------------------------------------------------------------
 
-    def _effects(self, source: EntryPointSource) -> list[FactLine]:
+    def _effects(self, source: EntryPointSource) -> tuple[list[FactLine], int, bool]:
+        """The effects the service facts list, how many more they count, and whether that
+        number may count some twice: what several handlers leave out is not known by name."""
         lines: dict[str, None] = {}
         hidden = 0
         for handler in source.handlers:
@@ -683,10 +686,7 @@ class EntryPointReader:
             for effect in facts.effects:
                 if effect.propagates:
                     lines.setdefault(self._effect_text(handler.service, effect))
-        found = [FactLine(text) for text in lines]
-        if hidden:
-            found.append(FactLine(f"{hidden} more, on the service pages"))
-        return found
+        return [FactLine(text) for text in lines], hidden, len(source.handlers) > 1
 
     def _effect_text(self, handler: str, effect: DataEffect) -> str:
         doer = effect.via[-1] if effect.via else handler
@@ -759,11 +759,20 @@ def _lines(texts: Sequence[str]) -> tuple[FactLine, ...]:
 
 
 def _cut(
-    lines: Sequence[FactLine], limit: int, noun: str, depth: int = 0
+    lines: Sequence[FactLine],
+    limit: int,
+    noun: str,
+    depth: int = 0,
+    *,
+    hidden: int = 0,
+    up_to: bool = False,
 ) -> tuple[FactLine, ...]:
-    if len(lines) <= limit:
+    """At most `limit` lines and how many are left out, with the `hidden` ones not in `lines`."""
+    left_out = max(len(lines) - limit, 0) + hidden
+    if not left_out:
         return tuple(lines)
-    return (*lines[:limit], FactLine(f"... and {len(lines) - limit} more {noun}(s)", depth))
+    number = f"up to {left_out}" if hidden and up_to else str(left_out)
+    return (*lines[:limit], FactLine(f"... and {number} more {noun}(s)", depth))
 
 
 def _names(names: Sequence[str], limit: int = MAX_SERVICES_NAMED) -> str:

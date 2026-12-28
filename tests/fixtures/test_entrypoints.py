@@ -19,11 +19,12 @@ from entryflows import (
     POST,
     SOAP,
     SOAP_OPERATION,
+    node,
     order_analysis,
     order_package,
 )
 from fake_model import FakeModel
-from flowxml import FlowPackage, branch, case, invoke, string
+from flowxml import FlowPackage, branch, case, invoke, set_, string
 from typer.testing import CliRunner
 
 from wm_doc.cli import app
@@ -187,6 +188,49 @@ def test_smaller_limits_state_less_and_say_so(reader: EntryPointReader) -> None:
     assert "... and 3 more field(s)" in _section(small, "input")
     full, *_, smallest = (len(reader.read(source, limits).text()) for limits in LIMITS_LADDER)
     assert smallest < full
+
+
+@pytest.mark.parametrize("total", [40, 60, 90, 120])
+def test_effects_left_out_are_counted(tmp_path: Path, total: int) -> None:
+    package = FlowPackage(tmp_path, "Orders")
+    package.service("orders.out:_post", *(_send(f"Q{number}") for number in range(total)))
+    analysis = package.analyze()
+    reader = EntryPointReader(analysis, compute_service_facts(analysis))
+    source = reader.sources["orders.out:_post"]
+
+    for limits in LIMITS_LADDER:
+        effects = _section(reader.read(source, limits), "effects").splitlines()
+        left_out = total - limits.effects
+        assert len(effects) == limits.effects + (left_out > 0)
+        assert (effects[-1] == f"- ... and {left_out} more effect(s)") == (left_out > 0)
+
+
+def test_effects_of_several_handlers_may_be_counted_twice_and_say_so(tmp_path: Path) -> None:
+    package = FlowPackage(tmp_path, "Orders")
+    package.service("orders.out:all", *(_send(f"Q{number}") for number in range(90)))
+    for name in ("first", "second"):
+        package.service(f"orders.on:{name}", invoke("orders.out:all"))
+    rules = "".join(
+        f'<record><value name="serviceName">orders.on:{name}</value></record>'
+        for name in ("first", "second")
+    )
+    node(
+        package,
+        "orders.triggers:onBoth",
+        '<Values version="2.0"><value name="node_type">webMethods/trigger</value>'
+        '<value name="trigger_type">jms-trigger</value><record name="trigger">'
+        f'<array name="routingRules" type="record" depth="1">{rules}</array></record></Values>',
+    )
+    analysis = package.analyze()
+    reader = EntryPointReader(analysis, compute_service_facts(analysis))
+
+    effects = _section(reader.read(reader.sources["orders.triggers:onBoth"]), "effects")
+
+    assert effects.splitlines()[-1] == "- ... and up to 100 more effect(s)"
+
+
+def _send(queue: str) -> str:
+    return invoke("pub.jms:send", inputs=[set_("/destinationName", queue)])
 
 
 def test_withheld_labels_and_messages_stay_withheld(tmp_path: Path) -> None:
