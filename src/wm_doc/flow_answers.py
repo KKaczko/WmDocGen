@@ -244,6 +244,20 @@ def item_texts(
     return tuple(found)
 
 
+def with_services(item: FlowItem, logic: FlowLogic) -> FlowItem:
+    """The item, its text followed by the services it is about but does not name.
+
+    A model asked about many calls sums them up ("runs the six export steps"). It gave their
+    ids, which the reader does not see, so the tool writes the names. Used on the text as it is
+    stored: a cut may take a name away.
+    """
+    targets = dict.fromkeys(call.target for call in logic.calls if call.id in item.calls)
+    if all(target in item.text for target in targets):
+        return item
+    names = ", ".join(map(code_span, targets))
+    return replace(item, text=f"{_sentence(item.text)} Services called: {names}.")
+
+
 def _sentence(text: str) -> str:
     return text if text.endswith((".", "!", "?")) else f"{text}."
 

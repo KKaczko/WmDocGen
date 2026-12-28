@@ -407,6 +407,38 @@ def test_the_tool_adds_a_call_the_model_leaves_out_twice(tmp_path: Path) -> None
     assert outcome is DescribeOutcome.CACHED and provider.requests == []
 
 
+def test_a_long_answer_is_kept_whole(tmp_path: Path) -> None:
+    more = [f"shop.x:step{number}" for number in range(14)]
+    setup = Setup(tmp_path, *(invoke(name) for name in more))
+    items = [*GOOD]
+    for number, name in enumerate(more, 5):
+        items.append(_item(f"Calls `{name}`.", calls=(f"C{number}",)))
+        items.append(_item(f"Its answer is used further on, see step {name[-1]}."))
+
+    provider, outcome = setup.describe(_always(items))
+
+    assert outcome is DescribeOutcome.GENERATED and len(provider.requests) == 1
+    flow = setup.text().split("## Detailed flow")[1].split("## ")[0]
+    assert "\n32. Its answer is used" in flow
+
+    provider, outcome = setup.describe(_always(GOOD), redo_drafts=True)
+    assert outcome is DescribeOutcome.CACHED and provider.requests == []
+
+
+def test_an_item_names_the_services_it_is_about(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    long = "Activates the order in the system that keeps it. " * 14
+    items = _with(_with(GOOD, 1, text="Finalizes the order."), 2, text=long + GOOD[2]["text"])
+
+    _provider, outcome = setup.describe(_always(items))
+
+    assert outcome is DescribeOutcome.GENERATED
+    flow = setup.text().split("## Detailed flow")[1].split("## ")[0]
+    assert "Finalizes the order. Services called: `systemB:finalizeOrder`." in flow
+    # Cut to `describe.fieldLimits`, the text no longer named its call.
+    assert "that keeps it. Services called: `systemC:activateOrder`." in flow
+
+
 def test_a_wrong_item_is_still_refused_when_a_call_is_left_out_too(tmp_path: Path) -> None:
     setup = Setup(tmp_path)
     wrong = _with(GOOD[:3], 2, decision="D1", case="D1.c1")

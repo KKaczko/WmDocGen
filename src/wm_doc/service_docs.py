@@ -53,6 +53,7 @@ NOTES_HEADING = "## Notes"
 NOTES_PLACEHOLDER = "<!-- Your notes. wm-doc never changes this section. -->"
 COMMENT_HEADING = "## Designer comment"
 PURPOSE_HEADING = "## Purpose"
+DATA_HEADING = "## What it does to data"
 # Overview files use the same format; their `service` front-matter value is one of these.
 PACKAGE_OVERVIEW_PREFIX = "package:"
 SERVER_OVERVIEW = "server"
@@ -132,7 +133,7 @@ class Narrative:
         return (
             f"{PURPOSE_HEADING}\n\n{self.purpose}\n\n"
             f"## Usage\n\n{self.usage}\n\n"
-            f"## What it does to data\n\n{self.data_effects}\n\n"
+            f"{DATA_HEADING}\n\n{self.data_effects}\n\n"
             f"## Main steps\n\n{steps or '-'}\n\n"
             + (f"## Detailed flow\n\n{detailed}\n\n" if detailed else "")
             + f"## Error handling\n\n{self.error_handling}\n\n"

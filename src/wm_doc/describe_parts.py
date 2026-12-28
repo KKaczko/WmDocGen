@@ -12,8 +12,9 @@ local model: it skips calls and mixes up conditions. Such a flow is described li
 3. One request for the whole service, from the parts as described, the callers and the data it
    touches: purpose, usage, main steps, error handling and the Designer comment.
 
-With `--length long` the summary of a part is a paragraph instead of one or two sentences;
-everything else stays the same.
+Unless a text is to be short (`--length short`), the summary of a part is a paragraph instead of
+one or two sentences, and the prompt says what the services called in the part are for, as far
+as there is room.
 
 A part whose answer fails the checks after the retry is written by the tool from the control
 model instead, and says so, so one bad answer does not lose the others. Each accepted answer
@@ -35,6 +36,7 @@ from wm_doc.describer import (
     DEEP_NUM_PREDICT,
     DESCRIBE_SPECS,
     DETAILED_STEPS_INSTRUCTION,
+    EXPLAINED_STEPS_INSTRUCTION,
     FLOW_ITEM_SCHEMA,
     NOT_JSON_NOTE,
     AnswerSpec,
@@ -44,6 +46,7 @@ from wm_doc.describer import (
     ModelSession,
     Written,
     call_wordings,
+    called_block,
     clean_text,
     narrative_text,
     read_flow_items,
@@ -60,6 +63,7 @@ from wm_doc.flow_answers import (
     item_texts,
     name_ids,
     readable_problem,
+    with_services,
 )
 from wm_doc.flow_logic import FlowLogic, Reach, code_span
 from wm_doc.flow_parts import MAX_PARTS, PART_CHARS, FlowPart, largest_step, split_steps
@@ -83,7 +87,7 @@ PART_PROMPT_VERSION = "service-part-prompt.v1"
 WHOLE_PROMPT_VERSION = "service-whole-prompt.v1"
 
 MAX_HEADING_CHARS = 80
-MAX_LONG_SUMMARY_CHARS = 1_500  # with `--length long`
+MAX_LONG_SUMMARY_CHARS = 1_500  # unless `--length short`
 MAX_EARLIER_CHARS = 3_000  # summaries of earlier parts in a part's prompt
 MAX_RETURNED_CHARS = 2_000  # outputs of earlier calls in a part's prompt
 MIN_STEP_CHARS = 1_500
@@ -122,7 +126,10 @@ _LONG_SUMMARY = (
     "conditions lead to, and which results later steps can use. The first sentence must say on "
     "its own what the part does; start it with a verb.\n"
 )
-LONG_PART_PROMPT_TEMPLATE = PART_PROMPT_TEMPLATE.replace(_SHORT_SUMMARY, _LONG_SUMMARY)
+FULL_PART_PROMPT_TEMPLATE = PART_PROMPT_TEMPLATE.replace(_SHORT_SUMMARY, _LONG_SUMMARY).replace(
+    DETAILED_STEPS_INSTRUCTION.replace("the whole flow", "the steps of this part").rstrip(),
+    EXPLAINED_STEPS_INSTRUCTION.replace("the whole flow", "the steps of this part").rstrip(),
+)
 WHOLE_PROMPT_TEMPLATE = BRIEF_PROMPT_TEMPLATE.replace(
     "Return JSON with",
     "This service is large: its steps were described part by part, and the facts contain those "
@@ -151,11 +158,17 @@ class PartsJob:
     limits: DescribeFieldLimits
     keep_unverified: bool
     ask_again: bool  # see `AnswerSpec.ask`
-    long: bool = False  # a paragraph per part
+    # What the description of a called service says; None for a short text.
+    called: Callable[[str], str] | None = None
+
+    @property
+    def full(self) -> bool:
+        """A paragraph per part, and calls that are explained."""
+        return self.called is not None
 
     @property
     def part_template(self) -> str:
-        return LONG_PART_PROMPT_TEMPLATE if self.long else PART_PROMPT_TEMPLATE
+        return FULL_PART_PROMPT_TEMPLATE if self.full else PART_PROMPT_TEMPLATE
 
 
 @dataclass(frozen=True)
@@ -240,9 +253,9 @@ def whole_spec(detail: DetailLevel) -> AnswerSpec[DescribeAnswer]:
     )
 
 
-def parts_prompt_hash(detail: DetailLevel, system: str, *, long: bool = False) -> str:
+def parts_prompt_hash(detail: DetailLevel, system: str, *, full: bool) -> str:
     """What the requests for a large service say besides the facts; see `refresh.Recipe`."""
-    template = LONG_PART_PROMPT_TEMPLATE if long else PART_PROMPT_TEMPLATE
+    template = FULL_PART_PROMPT_TEMPLATE if full else PART_PROMPT_TEMPLATE
     part = part_spec(detail).prompt_hash(system, template)
     return short_hash(part, whole_spec(detail).prompt_hash(system, WHOLE_PROMPT_TEMPLATE))
 
@@ -432,31 +445,18 @@ def _write_part(
         done.unverified_flow += [f"part {number}, {text}" for text in wrong]
     limit = job.limits.limit("detailedStep")
     items = [
-        replace(item, text=_with_services(clean_text(name(item.text), limit), item, job.logic))
+        with_services(replace(item, text=clean_text(name(item.text), limit)), job.logic)
         for item in answer.items
         if wrong or not _about_other_parts(item, job.logic, part)
     ]
     heading = clean_text(name(answer.heading), MAX_HEADING_CHARS)
     # Later prompts always get the short form, so that more of the earlier parts fit.
     summary = clean_text(name(answer.summary), job.limits.limit("purpose"))
-    text = clean_text(name(answer.summary), MAX_LONG_SUMMARY_CHARS) if job.long else summary
+    text = clean_text(name(answer.summary), MAX_LONG_SUMMARY_CHARS) if job.full else summary
     steps = item_texts(items, job.logic, join=not wrong)
     done.parts.append(NarrativePart(heading, text, steps))
     done.context.append(f"  part {number}, {heading or 'next steps'}: {summary}")
     return outcome, note
-
-
-def _with_services(text: str, item: FlowItem, logic: FlowLogic) -> str:
-    """The text of an item, followed by the services it is about but does not name.
-
-    A model asked about many calls sums them up ("runs the six export steps"). It gave their
-    ids, which the reader does not see, so the tool writes the names.
-    """
-    targets = dict.fromkeys(call.target for call in logic.calls if call.id in item.calls)
-    if all(target in text for target in targets):
-        return text
-    end = "" if text.endswith((".", "!", "?")) else "."
-    return f"{text}{end} Services called: {', '.join(map(code_span, targets))}."
 
 
 def _about_other_parts(item: FlowItem, logic: FlowLogic, part: FlowPart) -> bool:
@@ -502,7 +502,12 @@ def _part_facts(
     decisions = decisions_block(job.logic, part.shown)
     fixed = sum(len(line) + 1 for line in before) + len(decisions) + 1
     steps = cut_lines(part.text(), max(plan.budget - fixed, MIN_STEP_CHARS))
-    return "\n".join([*before, steps, *([decisions] if decisions else [])])
+    lines = [*before, steps, *([decisions] if decisions else [])]
+    if job.called is not None:
+        room = plan.budget - sum(len(line) + 1 for line in lines)
+        block = called_block([line.target for line in part.lines if line.target], job.called, room)
+        lines += [block] if block else []
+    return "\n".join(lines)
 
 
 def _latest(lines: list[str], limit: int) -> list[str]:

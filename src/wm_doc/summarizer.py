@@ -118,9 +118,8 @@ def fit_with_detail(
     callee_adapters: CalleeAdapters | None = None,
 ) -> FittedFacts:
     """`fit_facts`, which also says how much was left out."""
-    budget_tokens = num_ctx - num_predict - PROMPT_MARGIN_TOKENS
     tail = f"\n{flow_block}" if flow_block else ""
-    budget_chars = max(budget_tokens * CHARS_PER_TOKEN - overhead_chars - len(tail), 1000)
+    budget_chars = max(facts_budget(num_ctx, num_predict, overhead_chars) - len(tail), 1000)
     for detail in DETAIL_LADDER:
         facts = render_pseudocode(
             service,
@@ -148,6 +147,11 @@ def fit_with_detail(
         callee_adapters=callee_adapters,
     )
     return FittedFacts(cut_lines(facts, budget_chars) + tail, True, True)
+
+
+def facts_budget(num_ctx: int, num_predict: int, overhead_chars: int) -> int:
+    """Characters of facts a prompt has room for, next to the instructions and the answer."""
+    return (num_ctx - num_predict - PROMPT_MARGIN_TOKENS) * CHARS_PER_TOKEN - overhead_chars
 
 
 def cut_lines(text: str, budget_chars: int) -> str:

@@ -950,9 +950,11 @@ def describe(
         TextLength | None,
         typer.Option(
             "--length",
-            help="long: a paragraph for each part of a large service, which is described in "
-            "parts; other services stay as --detail says. short and auto: one or two sentences "
-            "per part. Without this option an existing text keeps its length.",
+            help="auto and long: the text explains what each called service does and what it is "
+            "needed for, from the descriptions of those services, and a large service, which is "
+            "described in parts, gets a paragraph per part. short: calls without that "
+            "explanation, one or two sentences per part. Without this option an existing text "
+            "keeps the length its file records, and any other gets auto.",
         ),
     ] = None,
     instructions_file: InstructionsOption = None,

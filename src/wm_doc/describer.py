@@ -55,6 +55,7 @@ from wm_doc.flow_answers import (
     name_ids,
     readable_problem,
     strip_ids,
+    with_services,
 )
 from wm_doc.flow_lineage import compute_flow_lineage
 from wm_doc.flow_logic import (
@@ -114,7 +115,7 @@ from wm_doc.refresh import (
     mark_written,
     short_hash,
 )
-from wm_doc.render.called_markdown import CalledContext, render_called_services
+from wm_doc.render.called_markdown import CalledContext, render_called_services, usable
 from wm_doc.render.flow_markdown import plain_guard_text
 from wm_doc.render.flow_outline import flow_outline, render_flow_facts
 from wm_doc.render.jdbc_markdown import render_jdbc_section
@@ -123,9 +124,9 @@ from wm_doc.render.service_summary import adapter_sentence
 from wm_doc.service_docs import (
     BASIS_KEY,
     CURRENT_BASIS,
+    DATA_HEADING,
     DETAIL_KEY,
     LENGTH_KEY,
-    LONG,
     UNVERIFIED_FLOW_KEY,
     UNVERIFIED_KEY,
     DocState,
@@ -142,16 +143,15 @@ from wm_doc.service_docs import (
     without_flow_ids,
     write_doc,
 )
-from wm_doc.summarizer import DEFAULT_NUM_CTX, fit_with_detail, unknown_names
+from wm_doc.summarizer import DEFAULT_NUM_CTX, facts_budget, fit_with_detail, unknown_names
 
 DESCRIBE_PROMPT_VERSION = "service-describe-prompt.v4"
-# Room for the detailed flow: up to MAX_DETAILED_STEPS items of a few sentences each.
+# Room for the detailed flow: about 30 items of a few sentences each.
 DESCRIBE_NUM_PREDICT = 4096
 BRIEF_NUM_PREDICT = 1536
 THOROUGH_NUM_PREDICT = 6144
 DEEP_NUM_PREDICT = 8192
 MAX_STEPS = 8
-MAX_DETAILED_STEPS = 30
 # The text fields of an answer. How many characters of each are kept is configured
 # (`describe.fieldLimits`) and applied only after the answer is validated (`shorten_answer`).
 TEXT_FIELDS = ("purpose", "usage", "data_effects", "error_handling")
@@ -242,6 +242,15 @@ _PROMPT_TAIL = (
     "service's Comments field in Designer: purpose, main inputs and outputs, and effects."
 )
 USER_PROMPT_TEMPLATE = _PROMPT_HEAD + DETAILED_STEPS_INSTRUCTION + _PROMPT_TAIL
+# Unless a text is to be short, it also explains the calls: a reader wants to know what a called
+# service does for this one, not only its name (`called_block` says it to the model).
+_LOOPS = "what a LOOP or a CATCH block does. "
+EXPLAINED_STEPS_INSTRUCTION = DETAILED_STEPS_INSTRUCTION.replace(
+    _LOOPS,
+    _LOOPS + "Say for every call what the called service does and what this service needs it for "
+    "(its `#` note and `called services`); do not copy the note word for word. ",
+)
+FULL_PROMPT_TEMPLATE = _PROMPT_HEAD + EXPLAINED_STEPS_INSTRUCTION + _PROMPT_TAIL
 BRIEF_PROMPT_TEMPLATE = _PROMPT_HEAD + _PROMPT_TAIL
 
 # Adapter and other opaque services have no steps the tool can read. The model words the
@@ -341,7 +350,8 @@ class TextLength(StrEnum):
     """How long a text is where the tool can choose (`--length`).
 
     Entry points: long means chapter by chapter, auto does that for one with more calls than fit
-    one chapter. Services: long means a paragraph for each part of a large service.
+    one chapter. Services: auto and long are the same, a text that explains what the called
+    services do, with a paragraph for each part of a large service.
     """
 
     SHORT = "short"
@@ -1318,7 +1328,7 @@ class _Run:
         self.stats = session.stats
         self.generated: dict[str, ServiceDoc] = {}  # good texts, as this run leaves them
         self.planned: set[str] = set()  # `--dry-run`: services that would get a new text
-        self._recipes: dict[tuple[str, bool, bool], Recipe] = {}
+        self._recipes: dict[tuple[str, bool], Recipe] = {}
         self.lock = session.lock
         # Description files as they were before this run. Reading them up front keeps the
         # prompts independent of the order in which parallel requests finish.
@@ -1374,6 +1384,15 @@ class _Run:
                 return generated
         return existing
 
+    def called_text(self, current: str, target: str) -> str:
+        """What the description of a called service says about its work, for a prompt."""
+        doc = self.callee_doc(current, target) if target in self.services else None
+        if doc is None or not usable(doc):
+            return ""
+        data = " ".join(doc.section(DATA_HEADING).split())
+        text = doc.purpose() + ("" if data.startswith(NOT_SHOWN) or not data else f" Data: {data}")
+        return clean_text(text, MAX_CALLED_CHARS)
+
     def called_from(self, current: str) -> CalledContext:
         return CalledContext(
             self.services,
@@ -1415,8 +1434,9 @@ class _Run:
         current_hash = hashes[CURRENT_BASIS if basis >= CURRENT_BASIS else 1]
         upgrade_hash = hashes[CURRENT_BASIS] if basis < CURRENT_BASIS else ""
 
-        long = wanted_length(self.options.length, existing) is TextLength.LONG
-        recipe = self.recipe(service, logic, long=long)
+        length = wanted_length(self.options.length, existing)
+        full = length is not TextLength.SHORT and self.options.detail is not DetailLevel.BRIEF
+        recipe = self.recipe(service, logic, full=full)
         need = draft_need(
             existing,
             current_hash,
@@ -1461,7 +1481,7 @@ class _Run:
             logic,
             glossary,
             deterministic,
-            long=long,
+            full=full,
             keep_unverified=keep_unverified,
             ask_again=keep_unverified and not marked,
         )
@@ -1517,8 +1537,8 @@ class _Run:
             extra[GLOSSARY_KEY] = glossary.hash
         extra[BASIS_KEY] = CURRENT_BASIS
         extra.pop(LENGTH_KEY, None)
-        if long and doc.in_parts:
-            extra[LENGTH_KEY] = LONG
+        if length is TextLength.SHORT or (length is TextLength.LONG and doc.in_parts):
+            extra[LENGTH_KEY] = length.value
         mark_written(
             extra,
             recipe,
@@ -1562,27 +1582,25 @@ class _Run:
                 self.generated[name] = draft  # as the real run would hand it to the callers
         return DescribeResult(name, outcome, None, need.value, written.shortened)
 
-    def recipe(
-        self, service: FlowService, logic: FlowLogic | None, *, long: bool = False
-    ) -> Recipe:
+    def recipe(self, service: FlowService, logic: FlowLogic | None, *, full: bool) -> Recipe:
         """What a draft of this service would be written with; see `refresh.Recipe`."""
         from wm_doc.describe_parts import parts_prompt_hash
 
         detail = self.options.detail
-        template = prompt_template(service, detail)
+        template = prompt_template(service, detail, full=full)
         divisible = _uses_flow(service, logic, detail)
         with self.lock:
-            found = self._recipes.get((template, divisible, long))
+            found = self._recipes.get((template, divisible))
         if found is None:
             system = system_prompt(SYSTEM_PROMPT, self.options.instructions)
             found = Recipe(
                 self.options.model,
                 detail.value,
                 DESCRIBE_SPECS[detail].prompt_hash(system, template),
-                parts_prompt_hash(detail, system, long=long) if divisible else "",
+                parts_prompt_hash(detail, system, full=full) if divisible else "",
             )
             with self.lock:
-                self._recipes[template, divisible, long] = found
+                self._recipes[template, divisible] = found
         return found
 
     def _write(
@@ -1593,7 +1611,7 @@ class _Run:
         glossary: GlossaryNote,
         deterministic: str,
         *,
-        long: bool,
+        full: bool,
         keep_unverified: bool,
         ask_again: bool,
     ) -> Written:
@@ -1603,8 +1621,9 @@ class _Run:
         opaque = service.service_type is ServiceType.OPAQUE
         detail = self.options.detail
         spec = DESCRIBE_SPECS[detail]
-        template = prompt_template(service, detail)
+        template = prompt_template(service, detail, full=full)
         system = system_prompt(SYSTEM_PROMPT, self.options.instructions)
+        overhead = len(system) + len(template) + len(glossary.text)
         # The detailed flow refers to the control model: ids in the pseudo-code and a
         # decisions block, and checked items in the answer.
         flow = logic if _uses_flow(service, logic, detail) else None
@@ -1615,7 +1634,7 @@ class _Run:
             self.options.num_ctx,
             facts_text=facts_text,
             external_note=self.external_note,
-            overhead_chars=len(system) + len(template) + len(glossary.text),
+            overhead_chars=overhead,
             num_predict=spec.num_predict,
             callee_outputs=self.callee_outputs,
             callee_adapters=self.callee_adapters,
@@ -1656,13 +1675,19 @@ class _Run:
                 limits=limits,
                 keep_unverified=keep_unverified,
                 ask_again=ask_again,
-                long=long,
+                called=(lambda target: self.called_text(name, target)) if full else None,
             )
             plan = plan_parts(job, self.options.num_ctx)
             if plan is not None:
                 return write_in_parts(job, plan, self.session)
 
-        prompt_facts = glossary.after(fitted.text)
+        known = fitted.text
+        if full:  # only what the facts leave room for, so that no step is cut for it
+            room = facts_budget(self.options.num_ctx, spec.num_predict, overhead) - len(known)
+            targets = [call.target for call in service.call_occurrences]
+            block = called_block(targets, lambda target: self.called_text(name, target), room)
+            known = "\n".join([known, *([block] if block else [])])
+        prompt_facts = glossary.after(known)
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": template.format(facts=prompt_facts)},
@@ -1719,9 +1744,9 @@ class _Run:
         # cut to its cap.
         answer = with_names(answer, lambda text: name_ids(text, flow, readable))
         answer = shorten_answer(answer, limits)
+        items = [with_services(item, flow) if flow is not None else item for item in answer.items]
         narrative = replace(
-            answer.narrative,
-            detailed_steps=item_texts(answer.items, flow, join=not unverified_flow),
+            answer.narrative, detailed_steps=item_texts(items, flow, join=not unverified_flow)
         )
         if detail is DetailLevel.BRIEF and narrative.detailed_steps:
             narrative = replace(narrative, detailed_steps=())
@@ -1765,14 +1790,44 @@ def call_wordings(
     return full, plain
 
 
-def prompt_template(service: FlowService, detail: DetailLevel) -> str:
+MAX_CALLED_CHARS = 700  # of one called service in a prompt
+MAX_CALLED_BLOCK_CHARS = 8_000
+NOT_SHOWN = "Not shown in the facts"
+
+
+def called_block(
+    targets: Iterable[str], text_of: Callable[[str], str], room: int
+) -> str:
+    """What the called services are for, as many as fit in `room` characters, in order.
+
+    The pseudo-code carries only the first sentence of a description after each call. This is
+    context: where it does not fit, that sentence is what the model knows.
+    """
+    room = min(room, MAX_CALLED_BLOCK_CHARS)
+    texts = [(target, text) for target in dict.fromkeys(targets) if (text := text_of(target))]
+    head = "called services, from their own descriptions (context, not steps of this service):"
+    lines = [head]
+    for number, (target, text) in enumerate(texts):
+        line = f"  {target}: {text}"
+        left = len(texts) - number
+        more = f"  ... and {left} more, described only after `#` above"
+        reserve = len(more) + 1 if left > 1 else 0
+        if sum(len(item) + 1 for item in lines) + len(line) + 1 + reserve > room:
+            return "\n".join([*lines, more]) if number else ""
+        lines.append(line)
+    return "\n".join(lines) if texts else ""
+
+
+def prompt_template(service: FlowService, detail: DetailLevel, *, full: bool) -> str:
     """The user message for one request about the whole service."""
     if service.service_type is ServiceType.OPAQUE:
         jdbc = service.adapter.jdbc if service.adapter is not None else None
         if jdbc is not None and jdbc.supported:
             return JDBC_PROMPT_TEMPLATE
         return OPAQUE_PROMPT_TEMPLATE
-    return BRIEF_PROMPT_TEMPLATE if detail is DetailLevel.BRIEF else USER_PROMPT_TEMPLATE
+    if detail is DetailLevel.BRIEF:
+        return BRIEF_PROMPT_TEMPLATE
+    return FULL_PROMPT_TEMPLATE if full else USER_PROMPT_TEMPLATE
 
 
 def _uses_flow(service: FlowService, logic: FlowLogic | None, detail: DetailLevel) -> bool:
@@ -1829,9 +1884,9 @@ def narrative_from_payload(payload: Any) -> Narrative | None:
 
 
 def read_flow_items(value: Any) -> tuple[FlowItem, ...]:
-    """Detailed-flow items from an answer: objects with ids, or plain strings."""
+    """Detailed-flow items from an answer, all of them: objects with ids, or plain strings."""
     items: list[FlowItem] = []
-    for raw in value[:MAX_DETAILED_STEPS] if isinstance(value, list) else []:
+    for raw in value if isinstance(value, list) else []:
         if isinstance(raw, str):
             item = FlowItem(raw)
         elif isinstance(raw, dict) and isinstance(raw.get("text"), str):

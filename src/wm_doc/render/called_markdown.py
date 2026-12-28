@@ -69,12 +69,17 @@ def purpose_of(target: str, resolved: bool, context: CalledContext) -> str:
         return text.removeprefix("platform: ").rstrip(".") + "."
     doc = context.doc_of(target)
     known = adapter_sentence(service)
-    if doc is not None and (doc.protected or not (doc.unverified_names or doc.unverified_flow)):
+    if doc is not None and usable(doc):
         written = doc.purpose()
         if written:
             return f"{written} {known}" if known else written
     known = known or render_service_summary(service, context.facts.get(target))
     return f"{NOT_DESCRIBED}. {known}".strip()
+
+
+def usable(doc: ServiceDoc) -> bool:
+    """Whether other descriptions may repeat this one: not a draft that failed the checks."""
+    return doc.protected or not (doc.unverified_names or doc.unverified_flow)
 
 
 def render_called_services(

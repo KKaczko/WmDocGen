@@ -28,7 +28,7 @@ from flowxml import (
 )
 
 from wm_doc.config import load_config
-from wm_doc.describer import DescribeOptions, DescribeResult, describe_services
+from wm_doc.describer import DescribeOptions, DescribeResult, TextLength, describe_services
 from wm_doc.ir import AnalysisResult
 from wm_doc.render.service_markdown import write_service_markdown
 from wm_doc.service_docs import doc_path, read_doc, write_doc
@@ -228,6 +228,120 @@ def test_the_service_page_has_the_same_list(tmp_path: Path) -> None:
     assert f"1. `{READ}`: Does the work of `{READ}`. It is a second sentence." in section
     assert "   - Passes: `id` from `/orderId`; `mode` = `FULL`" in section
     assert f"4. `{SEND}`: not described yet. " in section
+
+
+# --- what the model is told about the called services -----------------------------------------
+
+BLOCK = "called services, from their own descriptions"
+
+
+def _reads(prompt: str) -> Payload:
+    payload = _answer(prompt)
+    if _asked(prompt) == READ:
+        payload["data_effects"] = "Reads the order and locks it."
+    return payload
+
+
+def _prompts(setup: Setup, **overrides: Any) -> dict[str, str]:
+    """The prompt about each service of a run over the package."""
+    model = FakeModel(_reads)
+    options = DescribeOptions(
+        model="fake-model",
+        scan_root=setup.root,
+        config=load_config(None),
+        docs_dir=setup.docs,
+        **overrides,
+    )
+    describe_services(setup.analysis, [READ, PACK, SUBJECT], model, options)
+    return {_asked(prompt): prompt for prompt in model.prompts}
+
+
+def test_the_model_reads_what_the_called_services_are_for(tmp_path: Path) -> None:
+    prompt = _prompts(Setup(tmp_path))[SUBJECT]
+
+    assert "what the called service does" in prompt
+    block = prompt.split(BLOCK)[1].split("```")[0]
+    assert (
+        f"  {READ}: Does the work of `{READ}`. It is a second sentence. "
+        "Data: Reads the order and locks it.\n"
+    ) in block
+    assert block.count(f"  {PACK}: ") == 1  # called twice, told once
+    assert "Not shown in the facts" not in block
+    assert f"  {SEND}: " not in block  # not described
+
+
+def test_short_descriptions_are_asked_for_as_before(tmp_path: Path) -> None:
+    prompt = _prompts(Setup(tmp_path), length=TextLength.SHORT)[SUBJECT]
+
+    assert BLOCK not in prompt
+    assert "what the called service does" not in prompt
+    assert f"# Does the work of `{READ}`." in prompt
+
+
+def test_descriptions_of_called_services_never_push_steps_out(tmp_path: Path) -> None:
+    pkg = FlowPackage(tmp_path / "packages", "Shop")
+    called = [f"shop.api:step{number}" for number in range(8)]
+    for name in called:
+        pkg.service(name)
+    pkg.service(SUBJECT, *(invoke(name, inputs=[copy("/a", "/id")]) for name in called))
+    analysis = pkg.analyze()
+
+    def asked(num_ctx: int) -> str:
+        def answer(prompt: str) -> Payload:
+            return {**_answer(prompt), "purpose": "Runs. " + "It says much more here. " * 15}
+
+        model = FakeModel(answer)
+        options = DescribeOptions(
+            model="fake-model",
+            scan_root=tmp_path / "packages",
+            config=load_config(None),
+            docs_dir=tmp_path / f"docs{num_ctx}",
+            num_ctx=num_ctx,
+        )
+        describe_services(analysis, [*called, SUBJECT], model, options)
+        return next(prompt for prompt in model.prompts if _asked(prompt) == SUBJECT)
+
+    roomy, tight = asked(16_384), asked(6_400)
+
+    assert roomy.split(BLOCK)[0] == tight.split(BLOCK)[0]  # every step with its mappings
+    assert all(f"  {name}: Runs." in roomy for name in called)
+    told = [name for name in called if f"  {name}: Runs." in tight]
+    assert told == called[: len(told)] and 0 < len(told) < len(called)
+    assert f"  ... and {len(called) - len(told)} more, described only after `#` above" in tight
+
+
+def test_each_part_is_told_about_its_own_calls(tmp_path: Path) -> None:
+    pkg = FlowPackage(tmp_path / "packages", "Shop")
+    called = [f"shop.api:step{number}" for number in range(24)]
+    for name in called:
+        pkg.service(name)
+    pkg.service(SUBJECT, *(invoke(name) for name in called))
+
+    def answer(prompt: str) -> Payload:
+        if "\nsteps of part " in prompt:
+            own = prompt.split("\nsteps of part ")[1]
+            return {"heading": "Some", "summary": "Runs.", "detailed_steps": flow_items(own)}
+        return _answer(prompt)
+
+    model = FakeModel(answer)
+    options = DescribeOptions(
+        model="fake-model",
+        scan_root=tmp_path / "packages",
+        config=load_config(None),
+        docs_dir=tmp_path / "service-docs",
+    )
+    describe_services(pkg.analyze(), [*called, SUBJECT], model, options)
+
+    parts = [prompt for prompt in model.prompts if "\nsteps of part " in prompt]
+    assert len(parts) > 1
+    told: list[str] = []
+    for prompt in parts:
+        block = prompt.split(BLOCK)[1].split("```")[0]
+        found = [name for name in called if f"  {name}: Does" in block]
+        steps = prompt.split("\nsteps of part ")[1].split(BLOCK)[0]
+        assert found and all(f"CALL {name} " in f"{steps} " for name in found)
+        told += found
+    assert told == called
 
 
 def test_a_service_that_calls_nothing_has_no_list(tmp_path: Path) -> None:

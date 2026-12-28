@@ -574,7 +574,7 @@ def test_a_stronger_model_writes_the_parts_the_usual_one_failed_at(tmp_path: Pat
     assert TOOL_SUMMARY not in setup.narrative()
 
 
-# --- a paragraph per part (`--length long`) -------------------------------------------------
+# --- a paragraph per part (`--length`: auto and long, not short) ----------------------------
 
 PARAGRAPH_ASKED = "- summary: a paragraph of three to six sentences"
 SENTENCE = "It reads the invoice, checks its kind and hands the status to the next step. "
@@ -592,57 +592,62 @@ def front_matter(setup: Setup) -> dict[str, Any]:
     return found
 
 
-def test_a_long_text_has_a_paragraph_for_every_part(tmp_path: Path) -> None:
+@pytest.mark.parametrize("length", [None, TextLength.AUTO, TextLength.LONG])
+def test_a_large_service_gets_a_paragraph_for_every_part(
+    tmp_path: Path, length: TextLength | None
+) -> None:
     setup = Setup(tmp_path)
 
-    provider, result = setup.describe(long_answer, length=TextLength.LONG)
+    provider, result = setup.describe(long_answer, length=length)
 
     assert result.outcome is DescribeOutcome.GENERATED
     parts = [prompt for prompt in provider.prompts if part_number(prompt) is not None]
     assert len(parts) == len(provider.prompts) - 1 > 2
     assert all(PARAGRAPH_ASKED in prompt for prompt in parts)
     assert setup.narrative().count(SENTENCE.strip()) == 9 * len(parts)
-    assert front_matter(setup)["length"] == "long"
+    assert front_matter(setup).get("length") == ("long" if length is TextLength.LONG else None)
     # Later parts get the short version, so that more of the earlier parts fit.
     context = next(line for line in parts[1].splitlines() if line.startswith("  part 1, Group 1:"))
     assert len(context) < 450
 
 
-def test_other_runs_ask_the_same_questions_as_before(tmp_path: Path) -> None:
-    """The prompts of a large service without `--length long`, frozen: a change here makes every
-    draft of a large service older."""
-    assert {level.value: parts_prompt_hash(level, "system") for level in DetailLevel} == {
+def test_short_runs_ask_the_same_questions_as_before(tmp_path: Path) -> None:
+    """The prompts of `--length short`, frozen: a change here makes every short draft older."""
+    hashes = {
+        level.value: parts_prompt_hash(level, "system", full=False) for level in DetailLevel
+    }
+    assert hashes == {
         "brief": "08eb32637b3f",
         "standard": "3d5962b1339d",
         "thorough": "fe4190ac1ec8",
         "deep": "19669f953be5",
     }
     setup = Setup(tmp_path)
-    provider, _result = setup.describe(length=TextLength.AUTO)
+    provider, _result = setup.describe(length=TextLength.SHORT)
     assert not any(PARAGRAPH_ASKED in prompt for prompt in provider.prompts)
-    assert "length" not in front_matter(setup)
+    assert front_matter(setup)["length"] == "short"
 
 
 def test_the_file_keeps_its_length(tmp_path: Path) -> None:
     setup = Setup(tmp_path)
-    setup.describe(long_answer, length=TextLength.LONG)
+    setup.describe(long_answer, length=TextLength.SHORT)
 
-    # Neither a normal run nor `--update-drafts` takes a long text for an older one.
+    # Neither a normal run nor `--update-drafts` takes a short text for an older one.
     provider, result = setup.describe(long_answer, update_drafts=True)
     assert result.outcome is DescribeOutcome.UNCHANGED and provider.requests == []
     provider, result = setup.describe(long_answer, redo_drafts=True, refresh=True)
     assert result.outcome is DescribeOutcome.GENERATED
-    assert PARAGRAPH_ASKED in provider.prompts[0]
-    assert front_matter(setup)["length"] == "long"
-
-    provider, _result = setup.describe(update_drafts=True, length=TextLength.AUTO)
     assert not any(PARAGRAPH_ASKED in prompt for prompt in provider.prompts)
+    assert front_matter(setup)["length"] == "short"
+
+    provider, _result = setup.describe(long_answer, update_drafts=True, length=TextLength.AUTO)
+    assert PARAGRAPH_ASKED in provider.prompts[0]
     assert "length" not in front_matter(setup)
 
 
 def test_an_existing_draft_gets_longer_only_on_request(tmp_path: Path) -> None:
     setup = Setup(tmp_path)
-    setup.describe()
+    setup.describe(length=TextLength.SHORT)
 
     provider, result = setup.describe(long_answer, length=TextLength.LONG)
     assert result.outcome is DescribeOutcome.UNCHANGED and provider.requests == []
@@ -653,7 +658,7 @@ def test_an_existing_draft_gets_longer_only_on_request(tmp_path: Path) -> None:
     assert SENTENCE.strip() in setup.narrative()
 
 
-def test_an_ordinary_service_has_no_length(tmp_path: Path) -> None:
+def test_auto_and_long_are_the_same_for_an_ordinary_service(tmp_path: Path) -> None:
     pkg = FlowPackage(tmp_path / "packages", "Billing")
     pkg.service(SUBJECT, *(invoke(f"x.api:step{index}") for index in range(5)))
     setup = Setup(tmp_path, pkg)
@@ -674,7 +679,7 @@ def test_an_ordinary_service_has_no_length(tmp_path: Path) -> None:
 
 def test_a_clean_generation_of_another_length_is_another_one(tmp_path: Path) -> None:
     setup = Setup(tmp_path)
-    setup.describe(regenerate=True)
+    setup.describe(regenerate=True, length=TextLength.SHORT)
 
     _provider, result = setup.describe(long_answer, regenerate=True, length=TextLength.LONG)
     assert result.outcome is DescribeOutcome.GENERATED
