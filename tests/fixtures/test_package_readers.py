@@ -744,26 +744,19 @@ def test_thorough_asks_once_more_for_calls_the_flow_left_out(tmp_path: Path) -> 
     assert "detail: thorough" in text
 
 
-def test_thorough_rejects_a_flow_that_keeps_leaving_out_a_call(tmp_path: Path) -> None:
-    root = _flow_server(tmp_path / "packages")
+def test_the_tool_adds_an_adapter_call_the_model_keeps_leaving_out(tmp_path: Path) -> None:
     again = [("Calls `orders.links:findLinks` again.", "orders.links:findLinks")]
     provider = _CoverageProvider(again)
-    options = DescribeOptions(
-        model="fake-model",
-        scan_root=root,
-        config=load_config(None),
-        docs_dir=tmp_path / "service-docs",
-        cache_dir=tmp_path / "cache",
-        detail=DetailLevel.THOROUGH,
-    )
 
-    results, _ = describe_services(
-        _analysis(root), ["orders.api:getContracts"], provider, options
-    )
+    text, results = _describe_get_contracts(tmp_path, provider, DetailLevel.THOROUGH)
 
     # The corrective retry and the one extra thorough request did not help.
     assert len(provider.messages) == 3
-    assert results[0].outcome is DescribeOutcome.REJECTED
+    assert results[0].outcome is DescribeOutcome.GENERATED
+    assert (
+        "2. Calls `orders.db:selectOrders`: JDBC adapter service (template `Select`): "
+        "selects rows from table `ORDERS`"
+    ) in text
 
 
 def test_standard_also_checks_that_every_call_is_listed(tmp_path: Path) -> None:

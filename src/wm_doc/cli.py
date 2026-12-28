@@ -1175,6 +1175,11 @@ def _echo_generation_summary(
         f"- generation failed: {counts.get(DescribeOutcome.FAILED, 0)}\n"
         f"- corrective retries: {stats.retried}\n"
         + (
+            f"- answers completed by the tool (the model left out steps): {stats.completed}\n"
+            if stats.completed
+            else ""
+        )
+        + (
             f"- detailed-flow passes (thorough): {stats.coverage_passes}\n"
             if stats.coverage_passes
             else ""

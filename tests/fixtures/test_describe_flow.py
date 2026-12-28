@@ -36,7 +36,14 @@ from wm_doc.describer import (
     describe_services,
     upgrade_blocker,
 )
-from wm_doc.flow_answers import FlowItem, FlowRule, Violation, check_items
+from wm_doc.flow_answers import (
+    FlowItem,
+    FlowRule,
+    Violation,
+    check_items,
+    complete_items,
+    decisions_block,
+)
 from wm_doc.flow_logic import FlowLogic, compute_flow_logic
 from wm_doc.flow_semantics import RULES_BY_ID, RuleStatus
 from wm_doc.ir import AnalysisResult
@@ -381,12 +388,102 @@ def test_a_nested_decision_told_in_its_outer_case_is_accepted(tmp_path: Path) ->
     assert "When `/result/errorCode` is `0`: Looks at `/item/type` to choose the mapping." in text
 
 
-def test_a_left_out_call_fails(tmp_path: Path) -> None:
+def test_the_tool_adds_a_call_the_model_leaves_out_twice(tmp_path: Path) -> None:
     setup = Setup(tmp_path)
 
-    _provider, outcome = setup.describe(_always(GOOD[:3]))
+    provider, outcome = setup.describe(_always([GOOD[0], GOOD[1], GOOD[3]]))
+
+    assert outcome is DescribeOutcome.GENERATED
+    assert len(provider.requests) == 2  # the model gets its chance first
+    assert "systemC:activateOrder" in provider.last_user_message(1)
+    flow = setup.text().split("## Detailed flow")[1].split("## ")[0]
+    assert "3. When `/validationStatus` is `OK`: Calls `systemC:activateOrder`" in flow
+    assert "4. When `/validationStatus` is `ERROR`: Calls `common:handleError`." in flow
+    doc = read_doc(setup.path())
+    assert doc is not None and not doc.unverified_flow
+
+    # The completed answer is an accepted one: it is not asked for again.
+    provider, outcome = setup.describe(_always(GOOD), redo_drafts=True)
+    assert outcome is DescribeOutcome.CACHED and provider.requests == []
+
+
+def test_a_wrong_item_is_still_refused_when_a_call_is_left_out_too(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    wrong = _with(GOOD[:3], 2, decision="D1", case="D1.c1")
+
+    _provider, outcome = setup.describe(_always(wrong))
 
     assert outcome is DescribeOutcome.REJECTED
+
+
+def _completed(root: Path, *steps: str, items: list[FlowItem]) -> list[tuple[str, str]]:
+    """The items the tool returns for a flow of these steps: case and text."""
+    pkg = FlowPackage(root / "packages", "Shop")
+    pkg.service(NESTED, *steps)
+    logic = _logic(pkg.analyze(), NESTED)
+    coverage = [call.id for call in logic.calls]
+    facts = decisions_block(logic) + " ".join(f"[{call}]" for call in coverage)
+    found = complete_items(items, logic, coverage, facts, say=lambda call: f"Calls {call.id}.")
+    assert check_items(found, logic, coverage, facts) == []
+    return [(item.case, item.text) for item in found]
+
+
+def test_a_call_is_added_where_it_runs(tmp_path: Path) -> None:
+    steps = [invoke(f"shop.api:step{number}") for number in range(1, 5)]
+    model = [FlowItem("Second.", calls=("C2",)), FlowItem("Fourth.", calls=("C4",))]
+
+    assert _completed(tmp_path / "a", *steps, items=model) == [
+        ("", "Calls C1."),
+        ("", "Second."),
+        ("", "Calls C3."),
+        ("", "Fourth."),
+    ]
+    # Between two calls one item is about: it joins that item.
+    spanning = [FlowItem("First and last.", calls=("C1", "C4"))]
+    assert _completed(tmp_path / "b", *steps, items=spanning) == [
+        ("", "First and last. Calls C2. Calls C3.")
+    ]
+    assert len(_completed(tmp_path / "c", *steps, items=[])) == 4
+
+
+def test_calls_are_added_in_their_case_also_when_the_cases_are_swapped(tmp_path: Path) -> None:
+    steps = [
+        branch(
+            case("A", invoke("shop.api:a1"), invoke("shop.api:a2")),
+            case("B", invoke("shop.api:b1"), invoke("shop.api:b2")),
+            switch="/kind",
+        ),
+        invoke("shop.api:last"),
+    ]
+    model = [
+        FlowItem("Second way.", "D1", "D1.c2", ("C3",)),
+        FlowItem("First way.", "D1", "D1.c1", ("C1",)),
+        FlowItem("At the end.", calls=("C5",)),
+    ]
+
+    assert _completed(tmp_path, *steps, items=model) == [
+        ("D1.c2", "Second way."),
+        ("D1.c2", "Calls C4."),
+        ("D1.c1", "First way."),
+        ("D1.c1", "Calls C2."),
+        ("", "At the end."),
+    ]
+
+
+def test_a_decision_nobody_tells_is_added_with_its_exits(tmp_path: Path) -> None:
+    found = _completed(
+        tmp_path,
+        invoke("shop.api:read"),
+        branch(case("STOP", exit_("$flow")), switch="/state"),
+        invoke("shop.api:write"),
+        items=[FlowItem("Reads.", calls=("C1",)), FlowItem("Writes.", calls=("C2",))],
+    )
+
+    assert found == [
+        ("", "Reads."),
+        ("D1.c1", "Leaves the service with success."),
+        ("", "Writes."),
+    ]
 
 
 def test_an_invented_value_fails_thorough_but_is_only_counted_in_standard(
@@ -421,10 +518,12 @@ def test_naming_a_call_the_item_does_not_list_fails_thorough(tmp_path: Path) -> 
     assert outcome is DescribeOutcome.REJECTED
 
 
-def test_a_decision_without_an_item_fails_thorough(tmp_path: Path) -> None:
+def test_a_decision_without_an_item_is_added_by_the_tool(tmp_path: Path) -> None:
     missing = Setup(tmp_path / "missing", STOP)
-    _provider, outcome = missing.describe(_always(GOOD), detail=DetailLevel.THOROUGH)
-    assert outcome is DescribeOutcome.REJECTED
+    provider, outcome = missing.describe(_always(GOOD), detail=DetailLevel.THOROUGH)
+    assert outcome is DescribeOutcome.GENERATED
+    assert "no item is about decision D3" in provider.last_user_message(1)
+    assert "5. When `/stop` is `STOP`: Leaves the service with success." in missing.text()
 
     covered = [*GOOD, _item("Stops the service.", "D3", "D3.c1")]
     _provider, outcome = Setup(tmp_path / "covered", STOP).describe(

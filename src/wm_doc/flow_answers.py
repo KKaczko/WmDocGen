@@ -20,6 +20,10 @@ the items are checked against the facts (`flow_logic`):
   before one an earlier item lists. Cases of one decision are alternatives, and the
   transformers of one MAP run in no guaranteed order (S18), so neither is compared.
 
+What an answer still leaves out after the retry (a call, R3, or a decision, R4) the tool adds
+where it runs (`complete_items`), so an omission never costs a service its description. An
+answer that says something wrong is refused.
+
 Only calls and decisions whose ids the prompt shows are required (R3, R4). Ids the model
 writes are normalised (`[c3]` is `C3`), read by their shape (`flow_item`: small models put
 case and EXIT ids into `calls`) and echoed in corrections only in the shape of an id.
@@ -38,8 +42,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from wm_doc.flow_logic import (
@@ -60,6 +64,7 @@ from wm_doc.render.flow_markdown import (
     guard_text,
     plain_condition,
 )
+from wm_doc.render.flow_outline import exit_words
 
 MAX_ITEM_CALLS = 12
 MAX_SIGNIFICANT = 10  # decisions R4 asks an item for
@@ -380,10 +385,7 @@ def check_items(
     and EXITs of other parts are then not accepted, and only its own decisions need an item.
     """
     items = list(items)
-    shown = set(_SHOWN_ID_RE.findall(facts))  # a call cut from the prompt cannot be required
-    required = shown if part is None else shown & set(part)
     found: list[Violation] = []
-    listed: set[str] = set()
     earlier: list[tuple[int, CallContext]] = []
     for number, item in enumerate(items, 1):
         found += _references(logic, number, item)
@@ -391,33 +393,154 @@ def check_items(
             found += _outside(number, item, logic, part)
         calls = [call for call_id in item.calls if (call := _call(logic, call_id)) is not None]
         exits = [step for exit_id in item.exits if (step := _exit(logic, exit_id)) is not None]
-        listed.update(call.id for call in calls)
         found += _placement(logic, number, item, calls, exits)
         found += _wording(logic, number, item, calls, facts)
         found += _sequence(number, calls, earlier)
         earlier += [(number, call) for call in calls]
-    for call_id in coverage:
-        if call_id not in listed and call_id in required:
-            target = logic.call(call_id).target
-            found.append(
-                Violation(
-                    FlowRule.R3,
-                    f"no item lists call {call_id} ({code_span(target)}); add it where it runs",
-                )
-            )
-    covered = {item.decision for item in items if item.decision}
-    covered |= {item.case.split(".", 1)[0] for item in items if item.case}
-    for decision in significant_decisions(logic, None if part is None else required):
-        if decision.id not in covered and decision.id in required:
-            found.append(
-                Violation(
-                    FlowRule.R4,
-                    f"no item is about decision {decision.id} ({_branch_name(decision)}); "
-                    "add one",
-                )
-            )
+    found += [
+        Violation(
+            FlowRule.R3,
+            f"no item lists call {call.id} ({code_span(call.target)}); add it where it runs",
+        )
+        for call in _left_out_calls(items, logic, coverage, facts, part)
+    ]
+    found += [
+        Violation(
+            FlowRule.R4,
+            f"no item is about decision {decision.id} ({_branch_name(decision)}); add one",
+        )
+        for decision in _left_out_decisions(items, logic, facts, part)
+    ]
     order = list(FlowRule)
     return sorted(found, key=lambda item: order.index(item.rule))
+
+
+def _required(facts: str, part: Collection[str] | None) -> set[str]:
+    """The ids an answer can be asked about: a step cut from the prompt is not one of them."""
+    shown = set(_SHOWN_ID_RE.findall(facts))
+    return shown if part is None else shown & set(part)
+
+
+def _left_out_calls(
+    items: Iterable[FlowItem],
+    logic: FlowLogic,
+    coverage: Collection[str],
+    facts: str,
+    part: Collection[str] | None,
+) -> list[CallContext]:
+    required = _required(facts, part)
+    listed = {call_id for item in items for call_id in item.calls}
+    return [
+        logic.call(call_id)
+        for call_id in coverage
+        if call_id in required and call_id not in listed
+    ]
+
+
+def _left_out_decisions(
+    items: Iterable[FlowItem], logic: FlowLogic, facts: str, part: Collection[str] | None
+) -> list[Decision]:
+    required = _required(facts, part)
+    covered = {item.decision for item in items if item.decision}
+    covered |= {item.case.split(".", 1)[0] for item in items if item.case}
+    return [
+        decision
+        for decision in significant_decisions(logic, None if part is None else required)
+        if decision.id in required and decision.id not in covered
+    ]
+
+
+# --- what an answer leaves out ---------------------------------------------------------------
+
+
+def complete_items(
+    items: Iterable[FlowItem],
+    logic: FlowLogic,
+    coverage: Collection[str],
+    facts: str,
+    *,
+    say: Callable[[CallContext], str],
+    part: Collection[str] | None = None,
+) -> tuple[FlowItem, ...]:
+    """The items, and one more for every call and decision they leave out, where it runs.
+
+    `say` words a call without the condition of its case, which `item_texts` adds. A call
+    between two that one item is about joins that item. The arguments are those of
+    `check_items`, which decides whether the result is accepted.
+    """
+    found = list(items)
+    for call in _left_out_calls(found, logic, coverage, facts, part):
+        _place(found, logic, call, say(call), (call.id,), ())
+    for decision in _left_out_decisions(found, logic, facts, part):
+        for case in decision.cases:
+            if case.unreachable_rule is not None:
+                continue
+            for exit_id in case.ends_with:
+                step = logic.exit(exit_id)
+                _place(found, logic, step, f"{exit_words(logic, step)}.", (), (exit_id,))
+            if not case.ends_with:
+                for call_id in case.call_ids:
+                    call = logic.call(call_id)
+                    if call.reach is not Reach.UNREACHABLE:
+                        _place(found, logic, call, say(call), (call_id,), ())
+    return tuple(found)
+
+
+def _place(
+    items: list[FlowItem],
+    logic: FlowLogic,
+    step: CallContext | ExitEffect,
+    text: str,
+    calls: tuple[str, ...],
+    exits: tuple[str, ...],
+) -> None:
+    """Put a step after the last item with a step that runs before it."""
+    term = _innermost_case(step)
+    case_id = term.case_ids[0] if term is not None else ""
+    decision_id = term.decision_id or "" if term is not None else ""
+    place = _place_of(logic, step)
+    index = 0
+    for number, item in enumerate(items, 1):
+        if any(before < place for before in _places(logic, item, step)):
+            index = number
+    if index:
+        item = items[index - 1]
+        spans = any(after > place for after in _places(logic, item, step))
+        if spans and item.case == case_id:
+            items[index - 1] = replace(
+                item,
+                text=f"{_sentence(item.text)} {text}",
+                calls=item.calls + calls,
+                exits=item.exits + exits,
+            )
+            return
+    items.insert(index, FlowItem(text, decision_id, case_id, calls, exits))
+
+
+def _place_of(logic: FlowLogic, step: CallContext | ExitEffect) -> float:
+    """Where a step runs, on the scale of `CallContext.order`; an EXIT follows the last call
+    above it in the file."""
+    if isinstance(step, CallContext):
+        return step.order
+    line = step.source.line or 0
+    above = [call.order for call in logic.calls if (call.source.line or 0) < line]
+    return max(above, default=-1) + 0.5
+
+
+def _places(logic: FlowLogic, item: FlowItem, step: CallContext | ExitEffect) -> list[float]:
+    """Where the steps of an item run, without those that are alternatives to `step`.
+
+    An item that only names a decision or a case stands just before the calls it is about.
+    """
+    steps: list[CallContext | ExitEffect] = []
+    steps += [call for call_id in item.calls if (call := _call(logic, call_id)) is not None]
+    steps += [found for exit_id in item.exits if (found := _exit(logic, exit_id)) is not None]
+    if steps:
+        return [_place_of(logic, other) for other in steps if not _alternatives(other, step)]
+    decision = _decision(logic, item.case.split(".", 1)[0] or item.decision)
+    inside = [call_id for case in decision.cases for call_id in case.call_ids] if decision else []
+    orders = [logic.call(call_id).order for call_id in inside]
+    return [min(orders) - 0.25] if orders else []
 
 
 def _references(logic: FlowLogic, number: int, item: FlowItem) -> list[Violation]:
@@ -591,8 +714,10 @@ def _wording(
     return found
 
 
-def _alternatives(first: CallContext, second: CallContext) -> bool:
-    """Whether the two calls run in different cases of one decision."""
+def _alternatives(
+    first: CallContext | ExitEffect, second: CallContext | ExitEffect
+) -> bool:
+    """Whether the two steps run in different cases of one decision."""
     cases = {
         term.decision_id: set(term.case_ids)
         for term in first.guard.terms

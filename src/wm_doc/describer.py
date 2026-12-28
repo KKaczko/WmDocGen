@@ -25,7 +25,7 @@ import json
 import os
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -45,6 +45,7 @@ from wm_doc.flow_answers import (
     FlowItem,
     FlowRule,
     check_items,
+    complete_items,
     correction_prompt,
     coverage_call_ids,
     decisions_block,
@@ -56,7 +57,14 @@ from wm_doc.flow_answers import (
     strip_ids,
 )
 from wm_doc.flow_lineage import compute_flow_lineage
-from wm_doc.flow_logic import FlowLogic, compute_flow_logic
+from wm_doc.flow_logic import (
+    CallContext,
+    FlowLogic,
+    Guard,
+    GuardKind,
+    code_span,
+    compute_flow_logic,
+)
 from wm_doc.flow_parts import LARGE_CALLS
 from wm_doc.flow_writes import PipelineWrites, compute_pipeline_writes
 from wm_doc.glossary import (
@@ -68,6 +76,7 @@ from wm_doc.glossary import (
 )
 from wm_doc.ir import (
     AnalysisResult,
+    CallType,
     FlowService,
     ServiceSignature,
     ServiceType,
@@ -106,6 +115,7 @@ from wm_doc.refresh import (
     short_hash,
 )
 from wm_doc.render.called_markdown import CalledContext, render_called_services
+from wm_doc.render.flow_markdown import plain_guard_text
 from wm_doc.render.flow_outline import flow_outline, render_flow_facts
 from wm_doc.render.jdbc_markdown import render_jdbc_section
 from wm_doc.render.service_markdown import render_effects_table, render_entry_points_table
@@ -276,6 +286,7 @@ JDBC_PROMPT_TEMPLATE = (
     "service's Comments field in Designer: purpose, main inputs and outputs, and effects."
 )
 NOT_JSON_NOTE = "the model did not return the expected JSON"
+COMPLETED_NOTE = "steps the model left out were added by the tool"
 OPAQUE_ERROR_HANDLING = "Error handling is not analysed for this service type."
 
 RETRY_PROMPT_TEMPLATE = (
@@ -463,6 +474,8 @@ class DescribeStats:
     # Prompts that carried glossary meanings, and prompts in which some did not fit.
     glossary_prompts: int = 0
     glossary_cut: int = 0
+    # Answers that left out calls or decisions also after the retry, completed by the tool.
+    completed: int = 0
     # Large services described part by part (`describe_parts`), their parts, and the parts the
     # tool wrote itself because the model's answer was rejected.
     in_parts: int = 0
@@ -1012,13 +1025,16 @@ class AnswerSpec[T]:
         ask_again: bool = False,
         check: Callable[[T], list[str]] | None = None,
         flow_retries: int = 0,
+        complete: Callable[[T], Iterable[T]] | None = None,
     ) -> tuple[T | None, bool, Verdict]:
         """Return (answer or None, whether it took no request, how it ended).
 
         `check` lists what else is wrong with an answer that passes the disclosure scan and
         the name check (the detailed flow, see `flow_answers`); it shares the one corrective
         retry, and `flow_retries` allows that many more requests when it is the only
-        problem left. With `keep_unverified`, an answer that passes the disclosure scan but
+        problem left. When it still is, `complete` offers the answer with what it leaves out
+        added, and the first of these that passes everything is accepted. With
+        `keep_unverified`, an answer that passes the disclosure scan but
         still names things outside the facts or fails `check` after the retries is returned
         as UNVERIFIED (never cached).
 
@@ -1084,6 +1100,12 @@ class AnswerSpec[T]:
                     with session.lock:
                         session.stats.coverage_passes += 1
                 else:
+                    for full in complete(value) if flow_only and complete is not None else ():
+                        if self._passes(full, prompt_facts, check):
+                            session.accept(key, self.prompt_version, self.to_payload(full))
+                            with session.lock:
+                                session.stats.completed += 1
+                            return full, False, Verdict(DescribeOutcome.GENERATED, COMPLETED_NOTE)
                     session.refuse(key, reason)
                     if keep_unverified and label is None:
                         return value, False, Verdict(DescribeOutcome.UNVERIFIED, note, reason)
@@ -1097,6 +1119,16 @@ class AnswerSpec[T]:
             ]
             attempt += 1
         raise AssertionError("unreachable")
+
+    def _passes(
+        self, value: T, prompt_facts: str, check: Callable[[T], list[str]] | None
+    ) -> bool:
+        text = self.text_of(value)
+        return (
+            unsafe_disclosure_label(text) is None
+            and not unknown_names(text, prompt_facts)
+            and (check is None or not check(value))
+        )
 
 
 class ModelSession:
@@ -1615,6 +1647,7 @@ class _Run:
                     callee_adapters=self.callee_adapters,
                 ),
                 callee_outputs=self.callee_outputs,
+                callee_note=self.callee_notes_for(name),
                 facts_text=facts_text,
                 readable=readable,
                 glossary=glossary,
@@ -1642,6 +1675,14 @@ class _Run:
             found = check_items(answer.items, flow, coverage, prompt_facts)
             return [item.message for item in found if item.rule in rules]
 
+        def completed(answer: DescribeAnswer) -> Iterator[DescribeAnswer]:
+            assert flow is not None
+            for say in call_wordings(flow, self.callee_notes_for(name)):
+                yield replace(
+                    answer,
+                    items=complete_items(answer.items, flow, coverage, prompt_facts, say=say),
+                )
+
         started = time.perf_counter()
         answer, from_cache, (outcome, note, reason) = spec.ask(
             self.session,
@@ -1651,6 +1692,7 @@ class _Run:
             ask_again=ask_again,
             check=lambda answer: flow_problems(answer, enforced),
             flow_retries=1 if detail is DetailLevel.THOROUGH else 0,
+            complete=None if flow is None else completed,
         )
         seconds = None if from_cache else time.perf_counter() - started
         note = name_ids(note, flow, readable)
@@ -1700,6 +1742,27 @@ class _Run:
             unverified_flow,
             reason,
         )
+
+
+def call_wordings(
+    logic: FlowLogic, note: Callable[[str], str | None]
+) -> tuple[Callable[[CallContext], str], ...]:
+    """How the tool words a call the model left out: with what it does, or by name only.
+
+    The first may name something the prompt did not show, and is then not accepted.
+    """
+
+    def plain(call: CallContext) -> str:
+        verb = "Maps data with" if call.call_type is CallType.MAPINVOKE else "Calls"
+        around = Guard(tuple(t for t in call.guard.terms if t.kind is not GuardKind.IN_CASE))
+        when = plain_guard_text(logic, around)
+        return f"{verb} {code_span(call.target)}{f', {when}' if when else ''}."
+
+    def full(call: CallContext) -> str:
+        purpose = note(call.target)
+        return f"{plain(call)[:-1]}: {purpose}" if purpose else plain(call)
+
+    return full, plain
 
 
 def prompt_template(service: FlowService, detail: DetailLevel) -> str:

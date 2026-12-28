@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -43,6 +43,7 @@ from wm_doc.describer import (
     DetailLevel,
     ModelSession,
     Written,
+    call_wordings,
     clean_text,
     narrative_text,
     read_flow_items,
@@ -54,6 +55,7 @@ from wm_doc.flow_answers import (
     STANDARD_RULES,
     FlowItem,
     check_items,
+    complete_items,
     decisions_block,
     item_texts,
     name_ids,
@@ -140,6 +142,7 @@ class PartsJob:
     coverage: tuple[str, ...]  # ids of the calls a detailed flow must list
     step_lines: Callable[[PseudocodeDetail], list[StepLine]]
     callee_outputs: CalleeOutputs
+    callee_note: Callable[[str], str | None]  # what a called service is for, in one sentence
     facts_text: str  # usage and data effects
     readable: str  # the facts without ids (see `flow_answers.name_ids`)
     glossary: GlossaryNote
@@ -393,6 +396,13 @@ def _write_part(
         found = check_items(answer.items, job.logic, job.coverage, facts, part=part.refs)
         return [item.message for item in found if item.rule in enforced]
 
+    def completed(answer: PartAnswer) -> Iterator[PartAnswer]:
+        for say in call_wordings(job.logic, job.callee_note):
+            items = complete_items(
+                answer.items, job.logic, job.coverage, facts, say=say, part=part.refs
+            )
+            yield replace(answer, items=items)
+
     answer, cached, (outcome, note, reason) = part_spec(job.detail).ask(
         session,
         _messages(job, job.part_template, facts),
@@ -401,6 +411,7 @@ def _write_part(
         ask_again=job.ask_again,
         check=problems,
         flow_retries=1 if job.detail is DetailLevel.THOROUGH else 0,
+        complete=completed,
     )
     done.all_cached = done.all_cached and cached
     done.reason = reason or done.reason
