@@ -521,18 +521,39 @@ canonical JSON without rule ids or statuses. The ids never reach a reader: condi
 written in words (`item_texts`), and an id the model copied into its text becomes the name it
 stands for (`name_ids`).
 
+What an answer leaves out never costs a service its description. When only R3 (a call) or R4 (a
+decision) is still violated after the retries, or `standard` accepted an answer without asking
+about R4, `complete_items` adds an item for each missing
+step after the last item with a step that runs before it, alternatives left aside, in the
+innermost case of the step; a step between two that one item is about joins that item.
+`describer.call_wordings` words it with the purpose of the called service, or by name when that
+sentence does not pass the checks. The completed answer goes through the same checks, name
+grounding and disclosure scan as any other, and only then is accepted and cached
+(`AnswerSpec.ask(complete=)`). `with_services` writes the names of the services an item is about
+when its stored text does not.
+
+`render/called_markdown.py` lists what a service calls for the facts block and the service page:
+condition, purpose of the called service (its description unless that failed the checks, else
+the generated summary), passed inputs and declared outputs. It is context like the Purpose
+lines, so it is not part of the facts hash.
+
+Unless `--length short`, `describer.FULL_PROMPT_TEMPLATE` asks for what each called service does
+for this one, and `called_block` appends the Purpose and data effects of their descriptions to
+the facts, at most 8,000 characters and only in the room `facts_budget` leaves after the
+pseudo-code, which stays as it is; it says how many did not fit.
+
 `flow_parts.py` and `describe_parts.py` describe a large FLOW service in parts (more than
 `LARGE_CALLS` = 20 calls that matter, or steps that would be cut to fit the prompt). The
 pseudo-code lines of the service (`pseudocode.flow_step_lines`) are split at step boundaries,
 outer ones first and never right after a heading, into parts of at most 12 calls and 24,000
 characters (at most 20 parts; beyond that parts grow). A part that starts inside a block
 repeats the headings around it. Each part is one request with its own checks (only its own ids
-count), the summaries of earlier parts and what earlier calls returned; services an item is
-about but does not name are added to its text by the tool. The last request
+count), the summaries of earlier parts and what earlier calls returned. The last request
 writes the purpose, main steps and error handling from the described parts. A rejected part is
 written by the tool (`tool_steps`); a provider failure stops the service, and the accepted
-parts stay in the cache. Prompts and facts hashes of other services are unchanged. With
-`--length long` the summary of a part is a paragraph; later prompts still get its short form.
+parts stay in the cache. Prompts and facts hashes of other services are unchanged. Unless
+`--length short` the summary of a part is a paragraph (later prompts still get its short form),
+and each part gets the descriptions of the services called in it.
 
 `entry_tree.py` and `describe_chapters.py` do the same for entry points that run more than
 `CHAPTER_CALLS` = 12 calls. `read_tree` follows the calls breadth first up to `CALL_BUDGET` = 144

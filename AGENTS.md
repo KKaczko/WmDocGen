@@ -20,7 +20,8 @@ declared with patterns (2026-12-23), see "Glossary and entry points"; FLOW text 
 readers and large services described in parts (2026-12-23), see "FLOW text for readers"; when
 descriptions are written again and what happens to refused answers (2026-12-23), see "Writing
 descriptions again"; large entry points described chapter by chapter and `--length` (2026-12-28),
-see "Length of descriptions".
+see "Length of descriptions"; nothing a service calls is left out of its description
+(2026-12-28), see "Complete service descriptions".
 
 ## Pipeline and modules
 
@@ -105,7 +106,8 @@ see "Length of descriptions".
 - Model use is limited to `describe`, `entrypoints` and `overview`: one service (or one part of
   a large one), entry point, package or the server per prompt, sized to `--num-ctx`; every
   identifier-shaped name in the answer must occur in the facts sent; the disclosure scan must pass;
-  one corrective retry; otherwise the answer is rejected. Only validated drafts are cached; of a
+  one corrective retry; otherwise the answer is rejected, except that the tool adds calls and
+  decisions a detailed flow only leaves out ("Complete service descriptions"). Only validated drafts are cached; of a
   refused answer only the kind of problem is kept.
   Owner decision (M12): with `describe --keep-unverified`, an answer that passes the disclosure
   scan but still names things outside the facts after the retry is written as a draft marked
@@ -404,8 +406,8 @@ see "Length of descriptions".
   `## Detailed flow`. Each part passes the same checks, limited to its own ids. A rejected part
   is written by the tool and says so; a provider failure stops the service, and the accepted
   parts stay in the cache.
-- Prompts, cache keys and facts hashes of services that are not described in parts stay
-  unchanged.
+- Being described in parts changes nothing for other services: their prompts, cache keys and
+  facts hashes do not depend on it.
 - A UML-like diagram of a flow is a later add-on, only when the owner asks for it: drawn from
   the facts, not by the model.
 
@@ -450,9 +452,26 @@ see "Length of descriptions".
   chapters written by the tool do not count against the new text: a short one has none to compare.
   `entrypoint_docs.facts_behind` is the one place that says which facts a file is about: the hash
   of a long text covers the deeper facts, that of a short text is unchanged.
-- `describe --length long` asks for a paragraph per part of a large service and changes nothing
-  else. The prompts without it are frozen in `tests/fixtures/test_describe_parts.py`.
+- `describe --length`: `auto` (the default for a text without a recorded length) and `long` are
+  the same, see "Complete service descriptions"; `short` keeps the earlier prompts, frozen in
+  `tests/fixtures/test_describe_parts.py`.
 - The checks cover names, values and decision numbers, not the meaning of a sentence.
+
+## Complete service descriptions (owner decision, 2026-12-28)
+
+- What a service calls, in which context, and what that service does are part of its
+  documentation; nothing is left out of it. `render/called_markdown.py` writes the list "What it
+  calls" into the facts block (without the model, on every run) and under `## Calls` of a service
+  page. The wording comes from the called services' descriptions, so it is not part of the facts
+  hash; a description that failed the checks is never repeated there or in a prompt (`usable`).
+- A detailed flow that only leaves out calls (R3) or decisions (R4) after the retries is completed
+  by the tool (`flow_answers.complete_items`), never refused for it. The completed answer must
+  pass every check a model's answer passes. An answer that says something wrong stays refused.
+- The number of detailed-flow items is not capped when an answer is read, and an item always
+  names the services it is about (`with_services`, after the cut to `describe.fieldLimits`).
+- With `auto` and `long` the prompt asks what each called service does for this one and carries
+  the Purpose and data effects of their descriptions (`called_block`) in the room the facts
+  leave. No step or mapping is ever cut for them, and the block says how many did not fit.
 
 ## Writing descriptions again (owner decision, 2026-12-23)
 

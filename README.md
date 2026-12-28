@@ -162,8 +162,25 @@ Point the commands at the server's `packages` directory, or a copy of it.
    written by the tool from the FLOW and says so, so it does not cost the others. Such a
    service takes one request per part plus one; every accepted part is cached, so an
    interrupted run continues with the next part. `brief` has no detailed flow and never uses
-   parts. With `--length long` each part gets a paragraph instead of one or two sentences; the
-   file records it, and other services are not affected.
+   parts.
+
+   Nothing a service calls is left out of its description:
+
+   - The facts block lists every called service under "What it calls": when it is called, what
+     it does (from its own description, else from the analysis), what is passed to it and which
+     outputs it declares. The tool writes this list on every run, without the model.
+   - A call or decision the model still leaves out after the retry is added to the detailed flow
+     by the tool, where it runs, with its condition and what the called service does. The run
+     reports how many answers were completed. Only an answer that says something wrong is refused.
+   - `--length` says how much the model writes about the calls:
+
+   | `--length` | Calls in the detailed flow | A part of a large service |
+   | --- | --- | --- |
+   | `auto` (a new text), `long` | what each called service does and what it is needed for; the model reads the Purpose and data effects of their descriptions, as far as the prompt has room | a paragraph |
+   | `short` | which service is called and which data goes in and out | one or two sentences |
+
+   Without the option an existing text keeps the length its file records. `brief` ignores it.
+   Describe the called services too (`--with-callees`), or there is nothing to explain them with.
 
    Drafts written before this keep their text (old ids are removed from it without asking the
    model); `--update-drafts` writes them again, large services then in parts.
@@ -192,8 +209,8 @@ Point the commands at the server's `packages` directory, or a copy of it.
 
    Selection: `--service` (repeatable), `--namespace`, `--package` or `--all`. Services are
    described callees first; each caller's prompt includes the Purpose line of every service it
-   calls. Each file is written as soon as it is validated, so an interrupted run continues where
-   it stopped. Use `--parallel N` if the server runs several requests at once.
+   calls, and more of their descriptions unless `--length short`. Each file is written as soon
+   as it is validated, so an interrupted run continues where it stopped. Use `--parallel N` if the server runs several requests at once.
 
 5. **Review and approve.** Edit the files under `service-docs/` as needed, then:
 
@@ -376,7 +393,8 @@ facts_basis: 2           # the hash also covers the FLOW's decisions and call co
 ## Designer comment      (plain text, at most 600 characters)
 ## Notes                 (yours; the tool never writes here)
 <!-- wm-doc:facts:start hash=... -->
-## Facts                 (Used by, Inputs and outputs, Data and systems touched; always refreshed)
+## Facts                 (Used by, Inputs and outputs, What it calls, Data and systems touched,
+                          How it runs; always refreshed)
 <!-- wm-doc:facts:end -->
 ```
 
@@ -398,16 +416,18 @@ sections Purpose, Main capabilities, Entry points, Systems and data) and `servic
 (`service: server`, with Business areas instead of Main capabilities). Their facts block holds
 the package or server facts the draft was written from.
 
-- An answer that names something the facts do not contain, or whose detailed flow does not
-  match the facts, is rejected after one retry. With `--keep-unverified` it is written
-  anyway, where there is no good description, as a draft marked with what is wrong
-  (`unverified_names` and `unverified_flow` in the front matter and a notice at the top).
+- An answer that names something the facts do not contain, or whose detailed flow contradicts
+  the facts, is rejected after one retry; calls and decisions it only leaves out are added by
+  the tool. With `--keep-unverified` a rejected answer is written anyway, where there is no
+  good description, as a draft marked with what is wrong (`unverified_names` and
+  `unverified_flow` in the front matter and a notice at the top).
   Approving it removes the marks. Answers that fail the disclosure scan are never kept. See
   [Running it again](#running-it-again).
 - Names are checked on the whole answer. Only then is each field cut to its cap from
   `describe.fieldLimits` in the `--config` file (Purpose and Usage 400 characters, What it
   does to data 900, Error handling 300, a step 200, a detailed-flow item and the Designer
-  comment 600). A cut ends at a sentence or a word, never inside a name. Set a field to
+  comment 600). A cut ends at a sentence or a word, never inside a name, and a detailed-flow
+  item always names the services it is about, also when it was cut. Set a field to
   `null` to keep it whole, or `fieldLimits: off` to keep every field whole; see
   `examples/wm-doc.yml`. These settings never invalidate the cached analysis.
 - Description files written before decision-aware describe have no `facts_basis` key: their
@@ -563,6 +583,14 @@ through the free-text policy and the secret guard; only `$flow`, `$parent`, `$lo
 modes, the facts hash of FLOW services with withheld case labels, EXIT labels or failure
 messages; in `include` mode, only that of services whose EXIT label or failure message looks
 secret-like (now withheld). Their approved descriptions then show "approved, facts changed".
+
+**Complete service descriptions.** Description files and service pages list what a service calls,
+with its context and purpose. Existing files get the list on the next `describe` run, without the
+model and without a change of the facts hash. `describe --length auto` now also explains the
+calls, so existing drafts count as written with other prompts: a normal run leaves them as they
+are, `--update-drafts` writes them again (`--dry-run` counts them first), and `--length short`
+keeps the earlier prompts. Answers that were refused for a call they left out are asked again on
+the next run.
 
 **Longer entry point descriptions.** The facts block of a long text follows the calls deeper and
 lists every effect, so its facts hash is another one; the hash of short texts is unchanged. What
